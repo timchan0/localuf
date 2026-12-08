@@ -503,6 +503,7 @@ class Code(abc.ABC):
         x_offset=constants.DEFAULT_X_OFFSET,
         with_labels: bool | None = None,
         nodelist: Sequence[Node] | None = None,
+        edgelist: Sequence[Edge] | None = None,
         node_size: float | Collection[float] | None = None,
         width: float | Collection[float] | None = None,
         boundary_color=constants.BLUE,
@@ -520,6 +521,7 @@ class Code(abc.ABC):
         :param x_offset: the ratio of out-of-screen to along-screen distance.
         :param with_labels: whether to draw labels on each node.
         :param nodelist: the subset of nodes to draw. Default is all nodes i.e. ``self.NODES``.
+        :param edgelist: the subset of edges to draw. Default is all edges i.e. ``self.EDGES``.
         :param node_size: size of nodes.
         :param width: line width of edges.
         :param boundary_color: string specifying color of boundary nodes.
@@ -548,6 +550,8 @@ class Code(abc.ABC):
             with_labels = (self.D <= 3) if self.DIMENSION == 3 else (self.D <= 7)
         if nodelist is None:
             nodelist = self.NODES
+        if edgelist is None:
+            edgelist = self.EDGES
         if node_size is None:
             node_size = constants.DEFAULT if with_labels else constants.SMALL
         node_color = self.get_node_color(
@@ -562,18 +566,18 @@ class Code(abc.ABC):
                 constants.WIDE if e in error else
                 constants.MEDIUM_THIN if with_labels else
                 constants.THIN if self.DIMENSION == 3 else
-                0 for e in self.EDGES
+                0 for e in edgelist
             ]
         edge_color = [
             error_color if e in error else
-            non_error_color for e in self.EDGES
+            non_error_color for e in edgelist
         ]
         nx.draw(
             g,
             pos=pos,
             with_labels=with_labels,
             nodelist=nodelist,
-            edgelist=self.EDGES,
+            edgelist=edgelist,
             node_size=node_size,
             node_color=node_color,
             width=width,
