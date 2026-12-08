@@ -740,6 +740,21 @@ class _Node(abc.ABC):
         self._NODES = nodes
         self._INDEX = index
         self._ID = nodes.LUF.CODE.index_to_id(index)
+        provisional_neighbors = self.get_provisional_neighbors(nodes, index)
+        # match case using CODE.INCIDENT_EDGES?
+        self._NEIGHBORS: dict[direction, tuple[Edge, Literal[0, 1]]] = {
+            pointer: (e, e_index)
+            for pointer, e, e_index in provisional_neighbors
+            if e in nodes.LUF.CODE.INCIDENT_EDGES[index]
+        }
+        self._IS_BOUNDARY = nodes.LUF.CODE.is_boundary(index)
+        self.reset()
+
+    def get_provisional_neighbors(
+            self,
+            nodes: Nodes,
+            index: Node,
+    ) -> tuple[tuple[direction, Edge, Literal[0, 1]], ...]:
         provisional_neighbors: tuple[tuple[direction, Edge, Literal[0, 1]], ...]
         """During merging,
         node will look at neighbors in order of this list,
@@ -775,14 +790,7 @@ class _Node(abc.ABC):
                     s,
                     ('SEU', (index, (i+1, j+1, t+1)), 1),
                 )
-        # match case using CODE.INCIDENT_EDGES?
-        self._NEIGHBORS: dict[direction, tuple[Edge, Literal[0, 1]]] = {
-            pointer: (e, e_index)
-            for pointer, e, e_index in provisional_neighbors
-            if e in nodes.LUF.CODE.INCIDENT_EDGES[index]
-        }
-        self._IS_BOUNDARY = nodes.LUF.CODE.is_boundary(index)
-        self.reset()
+        return provisional_neighbors
 
     @property
     def NODES(self): return self._NODES
