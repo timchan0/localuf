@@ -92,6 +92,11 @@ class Repetition(Code):
             pos = {(j,): (j, 0) for j, in nodelist}
         else:
             pos = dict(zip(nodelist, nodelist))
+            subsheet = {
+                (j, -1): (j, -1) for (j, t) in nodelist
+                if t==0
+            }
+            pos |= subsheet
         return pos
 
 
@@ -322,4 +327,9 @@ class Surface(Code):
         else:
             pos = {(i, j, t): (j+x_offset*i, t-x_offset*i)
                 for i, j, t in nodelist}
+            subsheet = {
+                (i, j, -1): (j+x_offset*i, -1-x_offset*i)
+                for i, j, t in nodelist if t==0
+            }
+            pos |= subsheet
         return pos

@@ -32,7 +32,6 @@ def test_init(snowflake: Snowflake, unrooter):
     "syndrome",
     "growth",
     "correction",
-    "_pointer_digraph",
     "_FIG_WIDTH",
     "_FIG_HEIGHT",
 ])

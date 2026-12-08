@@ -407,10 +407,11 @@ class Snowflake(BaseUF):
         # following 2 kwargs are only for `black_and_white = True`
         bw_unhighlighted_width=constants.MEDIUM_THIN,
         bw_unrooted_color=constants.GRAY,
+        show_down_pointers_from_bottom=False,
         **kwargs_for_networkx_draw,
     ):
         g = self.CODE.GRAPH
-        dig, dig_diedges, dig_edges = self._pointer_digraph
+        dig, dig_diedges, dig_edges = self._pointer_digraph(show_down_pointers_from_bottom)
         pos = self.CODE.get_pos(x_offset)
         unrooted_nodes = {v for v, node in self.NODES.items() if node.unrooted}
         if highlighted_edges is None:
@@ -619,9 +620,11 @@ class Snowflake(BaseUF):
             arrows=arrows,
         )
 
-    @property
-    def _pointer_digraph(self):
+    def _pointer_digraph(self, show_down_pointers_from_bottom=False):
         """
+        :param show_down_pointers_from_bottom: Whether to show downward pointers
+            from nodes in the bottom sheet of the viewing window.
+
         :return dig: A NetworkX digraph representing the fully grown edges used by pointers.
         :return dig_diedges: The set of the digraph's edges as directed edges.
         :return dig_edges: The set of the digraph's edges as undirected edges.
@@ -642,7 +645,14 @@ class Snowflake(BaseUF):
                         dig.add_edge(u, v)
                         dig_diedges.append((u, v))
                         dig_edges.append(e)
-                except KeyError: pass  # node in bottom sheet points down
+                except KeyError:  # node in bottom sheet points down
+                    if show_down_pointers_from_bottom:
+                        provisional_neighbors = node.get_provisional_neighbors(self, u)
+                        e, index = provisional_neighbors[node.pointer]
+                        v = e[index]
+                        dig.add_edge(u, v)
+                        dig_diedges.append((u, v))
+                        dig_edges.append(e)
         return dig, dig_diedges, dig_edges
     
     @override
@@ -960,9 +970,25 @@ class _Node(NodeEdgeMixin):
             friendship = NodeFriendship
         self._FRIENDSHIP = friendship(self)
         
+        provisional_neighbors = self.get_provisional_neighbors(snowflake, index)
+        self._NEIGHBORS: dict[direction, tuple[Edge, int]] = {
+            pointer: provisional_neighbors[pointer]
+            for pointer in snowflake._NEIGHBOR_ORDER
+            if provisional_neighbors[pointer][0] in snowflake.EDGES
+        }
+        self._IS_BOUNDARY = snowflake.CODE.is_boundary(index)
+        self.MERGER = _FastMerger(self) if merger == 'fast' else _SlowMerger(self)
+        self._UNROOTER = _FullUnrooter(self) if unrooter == 'full' else _SimpleUnrooter(self)
+        self.reset()
+
+    def get_provisional_neighbors(
+            self,
+            snowflake: Snowflake,
+            index: Node,
+    ) -> dict[direction, tuple[Edge, int]]:
         if isinstance(snowflake.CODE, Repetition):
             j, t = index
-            provisional_neighbors: dict[direction, tuple[Edge, int]] = {
+            return {
                 'W': (((j-1, t), index), 0),
                 'E': ((index, (j+1, t)), 1),
                 'D': (((j, t-1), index), 0),
@@ -970,7 +996,7 @@ class _Node(NodeEdgeMixin):
             }
         else:  # Surface
             i, j, t = index
-            provisional_neighbors: dict[direction, tuple[Edge, int]] = {
+            return {
                 'NWD': (((i-1, j-1, t-1), index), 0),
                 'N': (((i-1, j, t), index), 0),
                 'NU': (((i-1, j, t+1), index), 0),
@@ -984,15 +1010,6 @@ class _Node(NodeEdgeMixin):
                 'S': ((index, (i+1, j, t)), 1),
                 'SEU': ((index, (i+1, j+1, t+1)), 1),
             }
-        self._NEIGHBORS: dict[direction, tuple[Edge, int]] = {
-            pointer: provisional_neighbors[pointer]
-            for pointer in snowflake._NEIGHBOR_ORDER
-            if provisional_neighbors[pointer][0] in snowflake.EDGES
-        }
-        self._IS_BOUNDARY = snowflake.CODE.is_boundary(index)
-        self.MERGER = _FastMerger(self) if merger == 'fast' else _SlowMerger(self)
-        self._UNROOTER = _FullUnrooter(self) if unrooter == 'full' else _SimpleUnrooter(self)
-        self.reset()
 
     def __repr__(self) -> str:
         return f'decoders.snowflake._Node({self._SNOWFLAKE}, {self.INDEX})'
