@@ -41,3 +41,41 @@ def test_get_logical_error(sf_frugal3: Frugal):
     assert m == 0
     # below failed if pairs w/ zero pair separation (in j) are not added to `new_pairs`
     assert sf_frugal3.pairs._dc == {}
+
+
+def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal):
+    decoder = Snowflake(sf_frugal3._CODE)
+
+    sf_frugal3.run(decoder, 0, 1, False, False, ('min_defect_height',), 'all')
+
+    assert decoder.confidence_score_history['min_defect_height'] == (
+        [sf_frugal3.WINDOW_HEIGHT] * sf_frugal3._CODE.D
+    )
+    assert sf_frugal3.step_counts[0] > 0
+
+
+@pytest.mark.parametrize(('schedule', 'passes_per_cycle'), [('1:1', 1), ('2:1', 2)])
+def test_run_active_depths(sf_frugal3: Frugal, schedule, passes_per_cycle):
+    decoder = Snowflake(sf_frugal3._CODE, schedule=schedule)
+
+    sf_frugal3.run(decoder, 0, 1, log_active_depth=True)
+
+    # The d=3 run has 3 warm-up, 3 steady-state, 3 closing and 6 cleanup cycles.
+    # With no errors, each merge loop runs only the pass that finds no busy nodes.
+    assert decoder.active_depths == {0: 15 * passes_per_cycle}
+    assert sf_frugal3.step_counts == [0]
+
+    sf_frugal3.run(decoder, 0, 1)
+
+    assert decoder.active_depths == {}
+
+
+def test_active_depth_sampled_before_merging(sf_frugal3: Frugal):
+    decoder = Snowflake(sf_frugal3._CODE, schedule='1:1')
+    decoder.log_active_depth = True
+    top = sf_frugal3.WINDOW_HEIGHT - 1
+
+    decoder.decode({(0, 0, top)})
+
+    # The fresh defect becomes active during the first merging pass.
+    assert decoder.active_depths == {0: 1, 1: 1}

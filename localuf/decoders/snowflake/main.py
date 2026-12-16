@@ -125,9 +125,9 @@ class Snowflake(BaseUF):
             MetricName, list[float]] = defaultdict(list)
         """A map from metric name to a list of values after each decoding cycle."""
         self.log_active_depth: bool = False
-        """Whether to log active depth after each merging step."""
+        """Whether to log active depth before each merging pass."""
         self.active_depths: Counter[int] = Counter()
-        """A counter of the activity layer before each merging step."""
+        """Counts by active depth, sampled at the start of each merging pass."""
     
     def __repr__(self) -> str:
         return f'decoders.Snowflake({self.CODE})'
@@ -333,6 +333,9 @@ class Snowflake(BaseUF):
         """Make all nodes perform ``merging`` until none are busy.
         
         Emergent effect: merge touching clusters, push defects to roots.
+
+        When logging active depth, sample before each pass, including the pass
+        that finds no busy nodes and ends the loop.
         
         :param whole: whether to perform ``MERGING_WHOLE`` or ``MERGING_HALF`` stage.
         :param log_history: as in ``decode`` inputs.

@@ -572,9 +572,10 @@ class Frugal(_Streaming):
             n: int,
             draw: Literal[False, 'fine', 'coarse'] = False,
             log_history: Literal[False, 'fine', 'coarse'] = False,
-            log_active_depth: bool = False,
             metrics: Iterable[MetricName] = (),
             time_only: Literal['all', 'merging', 'unrooting'] = 'merging',
+            *,
+            log_active_depth: bool = False,
             print_progress: bool = False,
             **kwargs_for_draw_decode,
     ):
@@ -587,7 +588,7 @@ class Frugal(_Streaming):
             For Snowflake, there is 1 decoding cycle per stabiliser measurement round.
         :param draw: Whether to draw.
         :param log_history: Whether to populate ``history`` attribute.
-        :param metrics: An iterable of metrics to compute and record after each decoding cycle.
+        :param metrics: An iterable of metrics to record after each steady-state decoding cycle.
             Supported values are 'throughput', 'swim_distance',
             'unclustered_edge_fraction', 'min_defect_height'.
         :param time_only: Whether runtime includes a timestep
@@ -600,6 +601,10 @@ class Frugal(_Streaming):
             in the case of Snowflake with the 1:1 schedule.
             In the case of the 2:1 schedule, the increase of each step count is 3d.
             This can be done post-run via ``add_ignored_timesteps``.
+        :param log_active_depth: Whether to count active depths in ``decoder.active_depths``.
+            Records the depth before every merging pass, including the final pass
+            that finds no busy nodes. This covers the entire run, including warm-up,
+            the final noisy cycles, and cleanup. The counter starts empty on each run.
         :param print_progress: Whether to print progress updates.
         :param kwargs_for_draw_decode: passed to ``decoder.draw_decode``
             e.g. ``margins=(0.1, 0.1)``.
