@@ -6,9 +6,6 @@ class NodeUF(uf.UF):
     """The graph used by original UF decoder.
     
     Extends ``UF`` class.
-    Overriden attributes:
-    
-    * ``clusters`` and ``active_clusters`` now use ``_NodeCluster`` rather than ``_Cluster``.
     
     Overriden methods:
     
@@ -17,6 +14,11 @@ class NodeUF(uf.UF):
     * ``_grow``.
     * ``_union``.
     """
+
+    clusters: 'dict[Node, _NodeCluster]'
+    """Maps each cluster root to its ``_NodeCluster``."""
+    active_clusters: 'set[_NodeCluster]'
+    """The set of ``_NodeCluster`` instances with odd defect count and no boundary node."""
 
     def reset(self):
         super().reset()
@@ -84,12 +86,9 @@ class _NodeCluster(uf.BaseCluster):
     """A UF cluster that tracks the nodes on its frontier.
     
     Extends ``BaseCluster``.
-    
-    Additional attributes:
-    
-    * ``frontier`` the detectors in the cluster that are incident to >=1 active edge.
     """
 
     def __init__(self, uf: NodeUF, root: Node):
         super().__init__(uf, root)
         self.frontier: set[Node] = set() if uf.CODE.is_boundary(root) else {root}
+        """The cluster's detectors that are incident to at least one active edge."""

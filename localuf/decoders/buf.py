@@ -8,22 +8,10 @@ class BUF(UF):
     
     Extends ``decoders.UF``.
     
-    Attributes:
-    
-    * ``mvl`` an integer of the minimum vision length of
-        all active clusters at the start of a growth round.
-    
     Methods:
     
     * ``_update_mvl``.
     * ``_demote_cluster``.
-    
-    Overriden attributes:
-    
-    * ``buckets`` replaces ``active_clusters`` and maps each integer
-        to a set of all active clusters whose vision length is that integer.
-        It is important that its keys is in ascending order
-        as it is used by ``_update_mvl()``.
     
     Overriden methods:
     
@@ -33,6 +21,14 @@ class BUF(UF):
     * ``_merge``.
     * ``_update_self_after_union``.
     """
+
+    buckets: dict[int, set[_Cluster]]
+    """Groups active clusters by vision length and replaces ``active_clusters`` after loading.
+
+    The keys are in ascending order so ``_update_mvl()`` can find the first nonempty bucket.
+    """
+    mvl: int | None
+    """Minimum vision length of active clusters at the start of a growth round, or ``None`` if no bucket is occupied."""
 
     def reset(self):
         super().reset()

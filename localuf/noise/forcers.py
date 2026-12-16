@@ -19,16 +19,11 @@ from localuf.type_aliases import Edge, FourInts, FourFloats
 
 
 class _BaseForcer(abc.ABC):
-    """Abstract base class for all forcers.
-    
-    Instance attributes:
-    
-    * ``_EDGES`` maps each multiplicity 4-vector
-        to the corresponding subset as a list of edges.
-    """
+    """Abstract base class for all forcers."""
 
     def __init__(self, edges: dict[FourInts, list[Edge]]) -> None:
         self._EDGES = edges
+        """Maps each multiplicity 4-vector to the corresponding list of edges."""
 
     @abc.abstractmethod
     def force_error(self, weight: tuple[int, ...]) -> set[Edge]:

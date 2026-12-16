@@ -482,22 +482,21 @@ class BaseCluster(abc.ABC):
     """Abstract base class for the cluster in UF.
     
     Mathematically, a cluster is a connected subgraph of the decoding graph.
-    
-    Attributes:
-    
-    * ``root`` the representative of the cluster.
-    * ``size`` the number of nodes in the cluster.
-    * ``odd`` a Boolean to say if the number of defects in the cluster is odd.
-    * ``boundary`` the node in the cluster that is the surface boundary if it exists; else, None.
-        If ``cluster.boundary`` not None, cluster will never be active in future.
-        If syndrome validation not dynamic, boundary may not be unique!
     """
 
     def __init__(self, uf: UF, root: Node, no_boundaries=False):
         self.root = root
+        """The node representing the cluster."""
         self.size = 1
+        """Number of nodes in the cluster."""
         self.odd = False
+        """Whether the cluster contains an odd number of defects."""
         self.boundary = root if (not no_boundaries and uf.CODE.is_boundary(root)) else None
+        """A surface boundary node in the cluster, or ``None`` if there is none.
+
+        A cluster with a boundary node will never become active again.
+        With static syndrome validation, the cluster can contain multiple boundary nodes.
+        """
 
     def __str__(self) -> str:
         return f'cluster(root={self.root}, size={self.size}, odd={self.odd})'
@@ -507,16 +506,12 @@ class _Cluster(BaseCluster):
     """A UF cluster that tracks which edges to grow next.
     
     Extends ``BaseCluster``.
-    
-    Additional attributes:
-    
-    * ``vision`` a set of active edges incident to the cluster
-        i.e. edges to be grown by the cluster in next growth round.
     """
 
     def __init__(self, uf: UF, root: Node, no_boundaries=False):
         super().__init__(uf, root, no_boundaries=no_boundaries)
         self.vision = uf.CODE.INCIDENT_EDGES[root].copy()
+        """Active edges incident to the cluster, to be grown in the next growth round."""
     
 
 class _Inclination(abc.ABC):

@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from localuf.decoders.luf.main import MacarNode, ActisNode, _Node
 
 class _PolicyMixin:
-    """Provides ``_NODES`` and ``_growth`` attributes."""
+    """Shared node and edge growth data for decoder policies."""
 
     def __init__(
             self,
@@ -18,17 +18,13 @@ class _PolicyMixin:
             growth: dict[Edge, Growth],
     ):
         self._NODES = nodes
+        """Maps node indices to node objects."""
         self._growth = growth
+        """Maps edges to their growth values."""
 
 
 class DigraphMaker(_PolicyMixin):
-    """Maker of NetworkX digraph.
-    
-    Instance attributes:
-    
-    * ``_NODES`` dictionary of nodes.
-    * ``_growth`` dictionary of growths.
-    """
+    """Maker of NetworkX digraph."""
 
     @property
     def pointer_digraph(self):

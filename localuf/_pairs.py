@@ -2,10 +2,7 @@ from localuf.type_aliases import Edge, Node
 
 
 class Pairs:
-    """A set of node pairs defining free anyon strings.
-    
-    In form of a dictionary where there are two entries, u:v and v:u, per pair uv.
-    """
+    """A set of node pairs defining free anyon strings."""
 
     def __repr__(self) -> str:
         return str(self.as_set)
@@ -23,6 +20,7 @@ class Pairs:
 
     def __init__(self) -> None:
         self._dc: dict[Node, Node] = {}
+        """Maps each node to its partner, with entries ``u: v`` and ``v: u`` for each pair."""
 
     def reset(self):
         """Factory reset."""

@@ -7,12 +7,6 @@ class NodeBUF(NodeUF):
     
     Extends ``decoders.NodeUF``.
     
-    Overriden attributes:
-    
-    * ``buckets`` replaces ``active_clusters``
-        and is a dictionary where each key a cluster size;
-        value, a set of all active clusters of that size.
-    
     Overriden methods:
     
     * ``reset``.
@@ -20,6 +14,9 @@ class NodeBUF(NodeUF):
     * ``validate_syndrome``.
     * ``_update_self_after_union``.
     """
+
+    buckets: dict[int, set[_NodeCluster]]
+    """Groups active clusters by size and replaces ``active_clusters`` after loading."""
 
     def reset(self):
         super().reset()

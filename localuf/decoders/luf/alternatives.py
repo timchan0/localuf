@@ -3,9 +3,7 @@ from localuf.decoders.luf.constants import Stage
 
 
 class AlternativeMacarNodes(Nodes):
-    """Alternative to ``MacarNodes`` where ``valid``
-    is an attribute rather than a property
-    and is updated after every PRESYNCING stage.
+    """Alternative to ``MacarNodes`` with cached syndrome validity.
     
     Extends ``Nodes``.
     Designed to emulate faster than ``MacarNodes`` but empirically not.
@@ -16,13 +14,18 @@ class AlternativeMacarNodes(Nodes):
         super().__init__(luf)
         self._dc = {v: MacarNode(nodes=self, index=v)
                     for v in luf.CODE.NODES}
+        self.valid: bool
+        """Whether the syndrome is valid, updated after each presyncing stage."""
         self.reset()
 
     @property
-    def dc(self): return self._dc
+    def dc(self):
+        """Maps node index tuples to Macar node objects."""
+        return self._dc
 
     @property
     def busy(self):
+        """Whether any node is busy and the collection is still waiting to advance."""
         return any(node.busy for node in self.dc.values())
 
     def reset(self):

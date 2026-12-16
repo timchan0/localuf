@@ -907,43 +907,20 @@ class _Surface(_BitstringConverter):
 
 
 class NodeEdgeMixin(abc.ABC):
-    """Mixin class for ``_Node`` and ``_Edge``.
-    
-    Instance attributes:
-    
-    * ``SNOWFLAKE`` the decoder the node or edge belongs to.
-    """
+    """Mixin class for ``_Node`` and ``_Edge``."""
 
     _SNOWFLAKE: Snowflake
 
     @property
-    def SNOWFLAKE(self): return self._SNOWFLAKE
+    def SNOWFLAKE(self):
+        """The decoder this node or edge belongs to."""
+        return self._SNOWFLAKE
 
 
 class _Node(NodeEdgeMixin):
     """Node for Snowflake.
     
     Extends ``NodeEdgeMixin``.
-    
-    Additional instance attributes:
-    
-    * ``INDEX`` index of node.
-    * ``ID`` the unique ID of node.
-    * ``FRIENDSHIP`` the type of connection the node has for communicating.
-    * ``NEIGHBORS`` a dictionary where each
-        key a pointer string;
-        value, a tuple of the form (edge, index of edge which is neighbor).
-    * ``_IS_BOUNDARY`` whether node is a boundary node.
-    * ``_MERGER`` the provider for the ``merging`` method.
-    * ``UNROOTER`` the type of unrooting process used.
-    * ``active, whole, cid, defect, pointer, grown, unrooted, busy``
-        explained in [arXiv:2406.01701, C.1].
-    * The variables in the above bulletpoint, save ``busy``,
-        each have ``next_`` versions for next timestep.
-    * ``access`` refers to neighbors along fully grown edges.
-        In the form of a dictionary of where each
-        key a pointer string;
-        value, the ``_Node`` object in the direction of that pointer.
     """
 
     def __init__(
@@ -980,8 +957,48 @@ class _Node(NodeEdgeMixin):
             if provisional_neighbors[pointer][0] in snowflake.EDGES
         }
         self._IS_BOUNDARY = snowflake.CODE.is_boundary(index)
+        """Whether this is a boundary node."""
         self.MERGER = _FastMerger(self) if merger == 'fast' else _SlowMerger(self)
+        """Provides the node's merging step."""
         self._UNROOTER = _FullUnrooter(self) if unrooter == 'full' else _SimpleUnrooter(self)
+
+        self.active: bool
+        """Whether this node belongs to an active cluster.
+
+        See arXiv:2406.01701, Appendix C.1, for the Snowflake node state and its update rules.
+        """
+        self.whole: bool
+        """Whether the node can grow in the whole round of the 2:1 schedule if active."""
+        self.cid: int
+        """The current cluster ID, or ``RESET`` while unrooting."""
+        self.defect: bool
+        """Whether a defect is currently present at this node."""
+        self.pointer: direction
+        """Direction toward the node's parent, or ``'C'`` when it points to itself."""
+        self.grown: bool
+        """Whether growth in the current decoding cycle has been recorded at this node or relayed to it."""
+        self.unrooted: bool
+        """Whether the node has been unrooted in the current decoding cycle."""
+
+        self.next_active: bool
+        """Provisional active state for the next timestep."""
+        self.next_whole: bool
+        """Provisional whole-phase flag for the next timestep."""
+        self.next_cid: int
+        """Provisional cluster ID for the next timestep."""
+        self.next_defect: bool
+        """Provisional defect state for the next timestep."""
+        self.next_pointer: direction
+        """Provisional parent pointer for the next timestep."""
+        self.next_grown: bool
+        """Provisional growth flag for the next timestep."""
+        self.next_unrooted: bool
+        """Provisional unrooted flag for the next timestep."""
+
+        self.busy: bool
+        """Whether the node reports work during the current merging timestep."""
+        self.access: dict[direction, _Node]
+        """Maps pointer directions to neighbors connected by fully grown edges."""
         self.reset()
 
     def get_provisional_neighbors(
@@ -1021,19 +1038,29 @@ class _Node(NodeEdgeMixin):
         return str(self.INDEX)
 
     @property
-    def INDEX(self): return self._INDEX
+    def INDEX(self):
+        """The index of this node."""
+        return self._INDEX
 
     @property
-    def ID(self): return self._ID
+    def ID(self):
+        """The unique ID of this node."""
+        return self._ID
 
     @property
-    def FRIENDSHIP(self): return self._FRIENDSHIP
+    def FRIENDSHIP(self):
+        """The node's connection for communicating with other nodes."""
+        return self._FRIENDSHIP
 
     @property
-    def NEIGHBORS(self): return self._NEIGHBORS
+    def NEIGHBORS(self):
+        """Maps each pointer direction to an incident edge and the neighbor's endpoint index."""
+        return self._NEIGHBORS
 
     @property
-    def UNROOTER(self): return self._UNROOTER
+    def UNROOTER(self):
+        """The unrooting process used by this node."""
+        return self._UNROOTER
 
     def label(self, show_2_1_schedule_variables=True):
         cid = str(self.cid) if self.cid != RESET else 'R'
@@ -1172,17 +1199,15 @@ class _Node(NodeEdgeMixin):
 class Friendship(abc.ABC):
     """The type of connection for communicating
     ``defect, active, cid, pointer`` information.
-    
-    Instance attributes (1 constant):
-    
-    * ``NODE`` the node which has this friendship.
     """
 
     def __init__(self, node: _Node) -> None:
         self._NODE = node
 
     @property
-    def NODE(self): return self._NODE
+    def NODE(self):
+        """The node this friendship belongs to."""
+        return self._NODE
 
     def drop(self):
         """Drop information to node immediately below."""
@@ -1206,10 +1231,6 @@ class NodeFriendship(Friendship):
     """Friendship with node immediately below.
     
     Extends ``Friendship``.
-    
-    Instance attributes (1 constant):
-    
-    * ``DROPEE`` the node immediately below.
     """
 
     def __init__(self, node: _Node) -> None:
@@ -1220,7 +1241,9 @@ class NodeFriendship(Friendship):
         super().__init__(node)
 
     @property
-    def DROPEE(self): return self._DROPEE
+    def DROPEE(self):
+        """Index of the node immediately below."""
+        return self._DROPEE
 
     def drop(self):
         super().drop()
@@ -1390,16 +1413,12 @@ class _TwoOne(_Schedule):
 
 
 class _Unrooter(abc.ABC):
-    """Abstract base class for the type of unrooting process to use.
-    
-    Instance constants:
-    
-    * ``_NODE`` the node which has this unrooter.
-    """
+    """Abstract base class for the type of unrooting process to use."""
 
     def __init__(self, node: _Node):
         """Input: ``node`` the node the unrooter belongs to."""
         self._NODE = node
+        """The node this unrooter belongs to."""
 
     @abc.abstractmethod
     def start_in_merging(self):
@@ -1476,16 +1495,13 @@ class _SimpleUnrooter(_Unrooter):
     """Simple unrooting process where the node at breaking point only establishes the shortest path to a boundary.
     
     Extends ``_Unrooter``.
-    
-    Additional instance constants:
-    
-    * ``_CLOSEST_BOUNDARY_DIRECTION`` the direction toward the closest boundary.
     """
 
     def __init__(self, node: _Node):
         super().__init__(node)
         code = node.SNOWFLAKE.CODE
         self._CLOSEST_BOUNDARY_DIRECTION = 'W' if node.INDEX[code.LONG_AXIS] < (code.D-1)/2 else 'E'
+        """Direction toward the closest spatial boundary along the code's long axis."""
 
     def start_in_merging(self):
         self._NODE.cid = RESET
@@ -1521,14 +1537,6 @@ class _Edge(NodeEdgeMixin):
     """Edge for Snowflake.
     
     Extends ``NodeEdgeMixin``.
-    
-    Additional instance attributes:
-    
-    * ``INDEX`` index of edge.
-    * ``CONTACT`` the type of connection the edge has for communicating.
-        Analogous to ``FRIENDSHIP`` for nodes.
-    * ``growth`` its growth value.
-    * ``correction`` whether it is in the correction.
     """
 
     def __init__(self, snowflake: Snowflake, index: Edge) -> None:
@@ -1540,6 +1548,10 @@ class _Edge(NodeEdgeMixin):
         self._INDEX = index
         lowness = sum(v[snowflake.CODE.TIME_AXIS] == 0 for v in index)
         self._CONTACT = EdgeContact(self) if lowness == 0 else FloorContact(self)
+        self.growth: Growth
+        """The current growth value of this edge."""
+        self.correction: bool
+        """Whether the edge is in the correction."""
         self.reset()
 
     def __repr__(self) -> str:
@@ -1549,10 +1561,14 @@ class _Edge(NodeEdgeMixin):
         return str(self.INDEX)
 
     @property
-    def INDEX(self): return self._INDEX
+    def INDEX(self):
+        """The index of this edge."""
+        return self._INDEX
 
     @property
-    def CONTACT(self): return self._CONTACT
+    def CONTACT(self):
+        """The edge's connection for communicating, analogous to ``FRIENDSHIP`` for nodes."""
+        return self._CONTACT
 
     def reset(self):
         """Factory reset."""
@@ -1577,17 +1593,15 @@ class _Edge(NodeEdgeMixin):
 class _Contact(abc.ABC):
     """The type of connection for communicating
     ``growth, correction`` information.
-    
-    Instance attributes (1 constant):
-    
-    * ``EDGE`` the edge which has this contact.
     """
 
     def __init__(self, edge: _Edge) -> None:
         self._EDGE = edge
 
     @property
-    def EDGE(self): return self._EDGE
+    def EDGE(self):
+        """The edge this contact belongs to."""
+        return self._EDGE
 
     @abc.abstractmethod
     def drop(self):
@@ -1598,10 +1612,6 @@ class EdgeContact(_Contact):
     """Contact with edge immediately below.
     
     Extends ``_Contact``.
-    
-    Instance attributes (1 constant):
-    
-    * ``DROPEE`` the edge immediately below.
     """
 
     def __init__(self, edge: _Edge) -> None:
@@ -1610,7 +1620,9 @@ class EdgeContact(_Contact):
         super().__init__(edge)
 
     @property
-    def DROPEE(self): return self._DROPEE
+    def DROPEE(self):
+        """Index of the edge immediately below."""
+        return self._DROPEE
 
     def drop(self):
         r = self.EDGE.SNOWFLAKE.EDGES[self.DROPEE]

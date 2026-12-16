@@ -21,27 +21,6 @@ class LUF(BaseUF):
     
     Extends ``_BaseUF``.
     
-    Class attributes:
-    
-    * ``DEFAULT_X_OFFSET`` default ``x_offset``.
-        Slightly larger than ``constants.DEFAULT_X_OFFSET``
-        as the drawer for this class shows more information at each node.
-    
-    Instance attributes (1--5 constant):
-    
-    * ``CONTROLLER`` a global controller object.
-    * ``NODES`` a Nodes object.
-    * ``VISIBLE`` whether controller has direct connection w/ each node or only node w/ ID 0
-        i.e. strictly local iff ``VISIBLE`` is ``False``.
-        Only computed if ``syndrome`` not yet an attribute.
-    * ``_DIGRAPH_MAKER`` maker of NetworkX digraph.
-    * ``_DECODE_DRAWER`` provides ``draw_decode``.
-    * ``_FIG_WIDTH`` figure width used by drawer.
-    * ``correction`` only exists after calling ``decode()``.
-    * ``_pointer_digraph`` a NetworkX digraph representing the fully grown edges used by pointers,
-        the set of its edges as directed edges,
-        the set of its edges as undirected edges.
-    
     In drawings of this graph:
     
     * active nodes are square-shaped
@@ -54,6 +33,10 @@ class LUF(BaseUF):
     """
 
     DEFAULT_X_OFFSET = 0.3
+    """Default ``x_offset``.
+
+    Larger than ``constants.DEFAULT_X_OFFSET`` to make room for extra node information.
+    """
 
     def __init__(self, code: Surface, visible=True, _optimal=True):
         """
@@ -64,21 +47,33 @@ class LUF(BaseUF):
             Relevant only when ``visible`` is ``False``.
         """
         self.correction = set()
+        """The set of correction edges, initially empty and updated during decoding."""
         super().__init__(code)
         self._CONTROLLER = Controller(self)
         self._NODES = MacarNodes(self) if visible else ActisNodes(self, _optimal)
         self._VISIBLE = visible
         self._DIGRAPH_MAKER = DigraphMaker(self.NODES.dc, self.growth)
+        """Builds the NetworkX digraph of node pointers."""
         self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
+        """Draws the decoding history for ``draw_decode()``."""
 
     @property
-    def CONTROLLER(self): return self._CONTROLLER
+    def CONTROLLER(self):
+        """The global controller."""
+        return self._CONTROLLER
 
     @property
-    def NODES(self): return self._NODES
+    def NODES(self):
+        """The collection of decoder nodes."""
+        return self._NODES
 
     @property
-    def VISIBLE(self): return self._VISIBLE
+    def VISIBLE(self):
+        """Whether the controller connects directly to every node.
+
+        When false, the decoder is strictly local and the controller connects only to node 0.
+        """
+        return self._VISIBLE
     
     def decode(
             self,
@@ -312,13 +307,16 @@ class LUF(BaseUF):
 
 
     @property
-    def _pointer_digraph(self): return self._DIGRAPH_MAKER.pointer_digraph
+    def _pointer_digraph(self):
+        """The NetworkX digraph of fully grown pointer edges, followed by its directed and undirected edge lists."""
+        return self._DIGRAPH_MAKER.pointer_digraph
     
     def draw_decode(self, **kwargs_for_networkx_draw):
         self._DECODE_DRAWER.draw(self.history, **kwargs_for_networkx_draw)
 
     @property
     def _FIG_WIDTH(self):
+        """Figure width used by the drawer."""
         return max(1, self.CODE.D * self._FIG_FACTOR)
 
     @property
@@ -331,21 +329,19 @@ class LUF(BaseUF):
 
 
 class Controller:
-    """Global controller for LUF.
-    
-    Instance attributes (1 constant):
-    
-    * ``LUF`` the LUF object which has this controller.
-    * ``stage`` the global stage.
-    """
+    """Global controller for LUF."""
 
     def __init__(self, luf: LUF) -> None:
         """Input: ``luf`` the LUF object which has this controller."""
         self._LUF = luf
+        self.stage: Stage
+        """The global decoding stage."""
         self.reset()
 
     @property
-    def LUF(self): return self._LUF
+    def LUF(self):
+        """The LUF decoder this controller belongs to."""
+        return self._LUF
 
     def reset(self):
         """Factory reset."""
@@ -379,28 +375,18 @@ class Controller:
 
 
 class Nodes(abc.ABC):
-    """Collection of all LUF nodes.
-    
-    Instance attributes (1--2 constant):
-    
-    * ``LUF`` the LUF object which has these nodes.
-    * ``dc`` a dictionary where each
-        key an index tuple;
-        value, the node object at that index.
-    * ``syndrome`` the set of defects.
-    * ``busy`` is ``False`` iff we are sure all nodes are ready for next stage.
-    * ``valid`` is ``True`` iff we are sure no node is active after presyncing stage
-        i.e. ``syndrome`` has been validated.
-    * ``_global_label`` the label of global information used by drawer.
-    """
+    """Collection of all LUF nodes."""
     
     def __init__(self, luf: LUF) -> None:
         """Input: ``luf`` the LUF object which has these nodes."""
         self._LUF = luf
         self.dc: dict[Node, _Node]
+        """Maps node index tuples to node objects."""
 
     @property
-    def LUF(self): return self._LUF
+    def LUF(self):
+        """The LUF decoder these nodes belong to."""
+        return self._LUF
 
     def load(self, syndrome: set[Node]):
         """Load syndrome onto nodes collection."""
@@ -409,7 +395,7 @@ class Nodes(abc.ABC):
 
     @property
     def syndrome(self):
-        """Compute syndrome from nodes in ``dc``."""
+        """The set of defect indices computed from nodes in ``dc``."""
         return {v for v, node in self.dc.items() if node.defect}
 
     def reset(self):
@@ -460,6 +446,7 @@ class Nodes(abc.ABC):
 
     @property
     def _global_label(self):
+        """Label for global decoder information used by the drawer."""
         return str(self.LUF.CONTROLLER.stage)
 
 
@@ -475,14 +462,18 @@ class MacarNodes(Nodes):
                     for v in luf.CODE.NODES}
         
     @property
-    def dc(self): return self._dc
+    def dc(self):
+        """Maps node index tuples to Macar node objects."""
+        return self._dc
 
     @property
     def busy(self):
+        """Whether any node is busy and the collection is still waiting to advance."""
         return any(node.busy for node in self.dc.values())
 
     @property
     def valid(self):
+        """Whether no node is active, which confirms validity after presyncing."""
         return not any(node.active for node in self.dc.values())
 
 
@@ -490,17 +481,6 @@ class ActisNodes(Nodes):
     """Collection of all LUF nodes, where controller only sees node whose ID is 0.
     
     Extends ``Nodes``.
-    
-    Additional instance attributes (1--2 constant):
-    
-    * ``SPAN`` distance from controller to furthest node (boundary node w/ highest ID).
-    * ``WAITER`` object which decides how long controller must wait until
-        it is sure no more info is being relayed (towards it).
-    * ``countdown`` tracker used by ``WAITER``.
-    * ``busy_signal`` whether collection receives a busy signal in current timestep.
-    * ``active_signal`` whether collection has received an active signal during the current syncing stage.
-    * ``next_{busy, active}_signal`` the provisional ``{busy, active}_signal`` for the next timestep.
-    * ``{busy, active}_signal`` have string representations via ``[attribute]_signal_symbol`` property.
     
     Notes:
     This decoder starts in the GROWING stage.
@@ -523,23 +503,45 @@ class ActisNodes(Nodes):
             self._SPAN = d + 1  # 1 + d
         self._WAITER = OptimalWaiter(self) if optimal else UnoptimalWaiter(self)
 
+        self.busy: bool
+        """Whether the controller is still waiting to confirm all nodes are ready to advance."""
+        self.valid: bool
+        """Whether the controller has confirmed that the syndrome is valid."""
+        self.countdown: int
+        """The countdown tracked by ``WAITER``."""
+        self.busy_signal: bool
+        """Whether the collection receives a busy signal in the current timestep."""
+        self.next_busy_signal: bool
+        """Provisional busy signal for the next timestep."""
+        self.active_signal: bool
+        """Whether the collection has received an active signal during the current syncing stage."""
+        self.next_active_signal: bool
+        """Provisional active signal for the next timestep."""
         self.reset()
 
     @property
-    def dc(self): return self._dc
+    def dc(self):
+        """Maps node index tuples to Actis node objects."""
+        return self._dc
 
     @property
-    def SPAN(self): return self._SPAN
+    def SPAN(self):
+        """Distance from the controller to the furthest node, the boundary node with the highest ID."""
+        return self._SPAN
     
     @property
-    def WAITER(self): return self._WAITER
+    def WAITER(self):
+        """Determines how long the controller must wait for signals relayed by nodes."""
+        return self._WAITER
     
     @property
     def busy_signal_symbol(self):
+        """String representation of ``busy_signal`` for drawing."""
         return BUSY_SIGNAL_SYMBOLS[self.busy_signal]
 
     @property
     def active_signal_symbol(self):
+        """String representation of ``active_signal`` for drawing."""
         return ACTIVE_SIGNAL_SYMBOLS[self.active_signal]
 
     def reset(self):
@@ -588,22 +590,18 @@ class ActisNodes(Nodes):
 
 
 class Waiter(abc.ABC):
-    """Base class for ``WAITER`` attribute of ``ActisNodes`` instance.
-    
-    Instance attributes:
-    
-    * ``NODES`` the ``ActisNodes`` object the waiter belongs to.
-    * ``RECEIVING_START`` the value the waiter sets countdown to
-        if it receives a busy signal during the receiving window.
-    """
+    """Base class for the wait policy of an ``ActisNodes`` instance."""
 
     def __init__(self, nodes: ActisNodes) -> None:
         """Input: ``nodes`` the ``ActisNodes`` object the waiter belongs to."""
         self._NODES = nodes
         self.RECEIVING_START: int
+        """Value to which the waiter resets the countdown on a busy signal during the receiving window."""
 
     @property
-    def NODES(self): return self._NODES
+    def NODES(self):
+        """The ``ActisNodes`` collection this waiter belongs to."""
+        return self._NODES
 
     @property
     @abc.abstractmethod
@@ -647,14 +645,10 @@ class OptimalWaiter(Waiter):
     """Optimal waiter for ``ActisNodes``.
     
     Extends ``Waiter``.
-    
-    Additional class constants:
-    
-    * ``RECEIVING_WINDOW`` the countdown values
-        during which the waiter considers busy signals.
     """
 
     RECEIVING_WINDOW = {1, 2}
+    """Countdown values during which the waiter considers busy signals."""
     RECEIVING_START = 2
 
     @property
@@ -666,8 +660,6 @@ class UnoptimalWaiter(Waiter):
     """Unoptimal waiter for ``ActisNodes``.
     
     Extends ``Waiter``.
-    
-    Receiving window is the entire countdown i.e. always.
     """
     
     def __init__(self, nodes: ActisNodes):
@@ -676,46 +668,12 @@ class UnoptimalWaiter(Waiter):
 
     @property
     def received_busy_signal(self):
+        """Whether a busy signal arrived. The receiving window spans the entire countdown."""
         return self.NODES.busy_signal
 
 
 class _Node(abc.ABC):
-    """Node for LUF.
-    
-    Class attributes:
-    
-    * ``OPPOSITE`` a dictionary where each
-        key a possible ``pointer`` value;
-        value, the value in the opposite direction.
-    
-    Instance attributes (1--4 constant,
-    5 constant within a decoding cycle,
-    6--14 variable within a decoding cycle):
-    
-    * ``NODES`` the Nodes object the node belongs to.
-    * ``INDEX`` the index of the node.
-    * ``ID`` the unique ID of the node.
-        ``ID`` bijects ``INDEX``.
-    * ``NEIGHBORS`` a dictionary where each
-        key a pointer string;
-        value, a tuple of the form (edge, index of edge which is neighbor).
-    * ``_IS_BOUNDARY`` whether node is a boundary node.
-    * ``defect`` whether the node is a defect.
-    * ``active`` whether the cluster the node is in is active.
-    * ``cid`` the ID of the cluster the node belongs to.
-    * ``next_cid`` the provisional ``cid`` for the next timestep.
-        It depends on the ``cid`` of the nodes around it.
-        At the end of the timestep, each node sets ``cid = next_cid``.
-        This ensures causality i.e. info travels at 1 edge per timestep.
-    * ``anyon`` whether the node has an anyon.
-    * ``next_anyon`` the provisional ``anyon`` for the next timestep.
-    * ``pointer`` the direction the node sends anyons along.
-    * ``busy`` whether the node changes any of its attributes in the current timestep.
-    * ``access`` refers to neighbors along fully grown edges.
-        In the form of a dictionary of where each
-        key a pointer string;
-        value, the ``_Node`` object in the direction of that pointer.
-    """
+    """Node for LUF."""
 
     OPPOSITE: dict[direction, direction] = {
         'N': 'S',
@@ -731,6 +689,7 @@ class _Node(abc.ABC):
         'SEU': 'NWD',
         'NWD': 'SEU',
     }
+    """Maps each neighbor pointer direction to its opposite."""
 
     def __init__(self, nodes: Nodes, index: Node) -> None:
         """
@@ -748,6 +707,30 @@ class _Node(abc.ABC):
             if e in nodes.LUF.CODE.INCIDENT_EDGES[index]
         }
         self._IS_BOUNDARY = nodes.LUF.CODE.is_boundary(index)
+        """Whether this is a boundary node."""
+
+        self.defect: bool
+        """Whether the node is a defect in the current decoding cycle."""
+        self.active: bool
+        """Whether the node belongs to an active cluster."""
+        self.cid: int
+        """The ID of the cluster the node belongs to."""
+        self.next_cid: int
+        """Provisional cluster ID computed from neighboring nodes.
+
+        Each node adopts this value at the end of the timestep, so cluster ID
+        information travels at most one edge per timestep.
+        """
+        self.anyon: bool
+        """Whether the node has an anyon."""
+        self.next_anyon: bool
+        """Provisional anyon state for the next timestep."""
+        self.pointer: direction
+        """Direction in which the node sends anyons."""
+        self.busy: bool
+        """Whether the node changes its state in the current timestep."""
+        self.access: dict[direction, _Node]
+        """Maps pointer directions to neighbors connected by fully grown edges."""
         self.reset()
 
     def get_provisional_neighbors(
@@ -793,16 +776,24 @@ class _Node(abc.ABC):
         return provisional_neighbors
 
     @property
-    def NODES(self): return self._NODES
+    def NODES(self):
+        """The collection this node belongs to."""
+        return self._NODES
 
     @property
-    def INDEX(self): return self._INDEX
+    def INDEX(self):
+        """The index of this node."""
+        return self._INDEX
 
     @property
-    def ID(self): return self._ID
+    def ID(self):
+        """The unique node ID in one-to-one correspondence with ``INDEX``."""
+        return self._ID
 
     @property
-    def NEIGHBORS(self): return self._NEIGHBORS
+    def NEIGHBORS(self):
+        """Maps each pointer direction to an incident edge and the neighbor's endpoint index."""
+        return self._NEIGHBORS
 
     def reset(self):
         """Factory reset."""
@@ -954,23 +945,6 @@ class ActisNode(_Node):
     """Node for LUF w/o direct access to blind global controller.
     
     Extends ``_Node``.
-    
-    Additional instance attributes (1--2 constant):
-    
-    * ``SPAN`` the countdown start of the node.
-    * ``FRIENDSHIP`` the type of connection the node has for communicating
-        ``stage`` and signal information.
-    * ``countdown`` tracks how long node must wait until staging is done
-        i.e. when all nodes have same stage, when ``stage`` in {GROWING, PRESYNCING}.
-    * ``stage`` node stage.
-    * ``busy_signal`` if in the current timestep the node either
-        is busy
-        or receives a busy signal from another node.
-    * ``active_signal`` if in the current timestep the node either
-        has ``stage`` as ``presyncing`` and becomes active,
-        or receives an active signal from another node.
-    * ``next_{stage, {busy, active}_signal}`` the provisional ``{stage, {busy, active}_signal}`` for the next timestep.
-    * ``stage, {busy, active}_signal`` have string representations via ``[attribute]_symbol`` property.
     """
 
     def __init__(self, nodes: ActisNodes, index: Node) -> None:
@@ -983,6 +957,20 @@ class ActisNode(_Node):
         else:  # CodeCapacity or Phenomenological
             self._SPAN = nodes.LUF.CODE.DIMENSION * (d-1) - sum(index)
 
+        self.countdown: int
+        """Remaining wait for all nodes to enter the same growing or presyncing stage."""
+        self.stage: Stage
+        """The node's current decoding stage."""
+        self.next_stage: Stage
+        """Provisional stage for the next timestep."""
+        self.busy_signal: bool
+        """Whether this node was busy or received a busy signal in the current timestep."""
+        self.next_busy_signal: bool
+        """Provisional busy signal for the next timestep."""
+        self.active_signal: bool
+        """Whether the node became active during presyncing or received an active signal in the current timestep."""
+        self.next_active_signal: bool
+        """Provisional active signal for the next timestep."""
         super().__init__(nodes, index)
         self._FRIENDSHIP = ControllerFriendship(self) if self.ID == 0 else NodeFriendship(self)
 
@@ -992,21 +980,28 @@ class ActisNode(_Node):
         return self._NODES
 
     @property
-    def SPAN(self): return self._SPAN
+    def SPAN(self):
+        """The starting value for the node's countdown."""
+        return self._SPAN
 
     @property
-    def FRIENDSHIP(self): return self._FRIENDSHIP
+    def FRIENDSHIP(self):
+        """The node's connection for communicating stage and signal information."""
+        return self._FRIENDSHIP
 
     @property
     def stage_symbol(self):
+        """String representation of the node stage when it differs from the controller stage."""
         return str(self.stage) if self.stage is not self.NODES.LUF.CONTROLLER.stage else ''
 
     @property
     def busy_signal_symbol(self):
+        """String representation of ``busy_signal`` for drawing."""
         return BUSY_SIGNAL_SYMBOLS[self.busy_signal]
 
     @property
     def active_signal_symbol(self):
+        """String representation of ``active_signal`` for drawing."""
         return ACTIVE_SIGNAL_SYMBOLS[self.active_signal]
 
     def reset(self):
@@ -1077,19 +1072,16 @@ class ActisNode(_Node):
 
 
 class Friendship(abc.ABC):
-    """The type of connection for communicating ``stage, {busy, active}_signal`` information.
-    
-    Instance attributes (1 constant):
-    
-    * ``NODE`` the node which has this friendship.
-    """
+    """The type of connection for communicating ``stage, {busy, active}_signal`` information."""
 
     def __init__(self, node: ActisNode) -> None:
         """Input: ``node`` node which has this friendship."""
         self._NODE = node
 
     @property
-    def NODE(self): return self._NODE
+    def NODE(self):
+        """The node this friendship belongs to."""
+        return self._NODE
 
     @abc.abstractmethod
     def update_stage(self) -> bool:
@@ -1136,11 +1128,6 @@ class NodeFriendship(Friendship):
     """Friendship w/ neighboring nodes.
     
     Extends ``Friendship``.
-    
-    Additional instance attributes (1 constant):
-    
-    * ``RELAYEE`` the neighboring node that ``busy_signal`` is sent to.
-        Equals the neighbor in the direction toward node of ID 0.
     """
 
     def __init__(self, node: ActisNode) -> None:
@@ -1172,7 +1159,9 @@ class NodeFriendship(Friendship):
         super().__init__(node)
 
     @property
-    def RELAYEE(self) -> Node: return self._RELAYEE
+    def RELAYEE(self) -> Node:
+        """Index of the neighbor toward node 0 that receives the relayed busy signal."""
+        return self._RELAYEE
 
     def update_stage(self):
         changed = self.update_stage_helper(self.NODE.NODES.dc[self.RELAYEE])
