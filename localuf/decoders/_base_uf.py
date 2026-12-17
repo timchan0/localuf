@@ -26,6 +26,16 @@ direction = Literal[
     'WD',
     'SEU',
     'NWD',
+    'NNU',
+    'NW',
+    'NWU',
+    'NE',
+    'NEU',
+    'SWD',
+    'SW',
+    'SED',
+    'SE',
+    'SSD',
 ]
 """Possible pointer value."""
 

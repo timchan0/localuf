@@ -16,6 +16,10 @@ from localuf.decoders.policies import DigraphMaker, DecodeDrawer
 from localuf.decoders._base_uf import direction, BaseUF
 
 
+_Pointer = direction | Node
+"""A direction in the unrotated layout or a neighboring node index in the rotated layout."""
+
+
 class LUF(BaseUF):
     """The graph used by local UF decoder.
     
@@ -46,6 +50,8 @@ class LUF(BaseUF):
         :param _optimal: whether management of ``self.NODES.countdown`` is optimal.
             Relevant only when ``visible`` is ``False``.
         """
+        if not visible and code.ROTATED:
+            raise ValueError('Actis is incompatible with the rotated surface code.')
         self.correction = set()
         """The set of correction edges, initially empty and updated during decoding."""
         super().__init__(code)
@@ -440,7 +446,11 @@ class Nodes(abc.ABC):
         }
         if show_global:
             code = self.LUF.CODE
-            top_left = (0, -1, code.D-1) if code.DIMENSION == 3 else (0, -1)
+            if code.ROTATED:
+                west = (v for v in result if v[code.LONG_AXIS] == -1)
+                top_left = min(west, key=lambda v: (-v[-1], v))
+            else:
+                top_left = (0, -1, code.D-1) if code.DIMENSION == 3 else (0, -1)
             result[top_left] = self._global_label + result[top_left]
         return result
 
@@ -675,22 +685,6 @@ class UnoptimalWaiter(Waiter):
 class _Node(abc.ABC):
     """Node for LUF."""
 
-    OPPOSITE: dict[direction, direction] = {
-        'N': 'S',
-        'W': 'E',
-        'E': 'W',
-        'S': 'N',
-        'D': 'U',
-        'U': 'D',
-        'SD': 'NU',
-        'NU': 'SD',
-        'EU': 'WD',
-        'WD': 'EU',
-        'SEU': 'NWD',
-        'NWD': 'SEU',
-    }
-    """Maps each neighbor pointer direction to its opposite."""
-
     def __init__(self, nodes: Nodes, index: Node) -> None:
         """
         :param nodes: the Nodes object the node belongs to.
@@ -701,7 +695,7 @@ class _Node(abc.ABC):
         self._ID = nodes.LUF.CODE.index_to_id(index)
         provisional_neighbors = self.get_provisional_neighbors(nodes, index)
         # match case using CODE.INCIDENT_EDGES?
-        self._NEIGHBORS: dict[direction, tuple[Edge, Literal[0, 1]]] = {
+        self._NEIGHBORS: dict[_Pointer, tuple[Edge, Literal[0, 1]]] = {
             pointer: (e, e_index)
             for pointer, e, e_index in provisional_neighbors
             if e in nodes.LUF.CODE.INCIDENT_EDGES[index]
@@ -725,11 +719,11 @@ class _Node(abc.ABC):
         """Whether the node has an anyon."""
         self.next_anyon: bool
         """Provisional anyon state for the next timestep."""
-        self.pointer: direction
-        """Direction in which the node sends anyons."""
+        self.pointer: _Pointer
+        """The pointer along which the node sends anyons."""
         self.busy: bool
         """Whether the node changes its state in the current timestep."""
-        self.access: dict[direction, _Node]
+        self.access: dict[_Pointer, _Node]
         """Maps pointer directions to neighbors connected by fully grown edges."""
         self.reset()
 
@@ -737,13 +731,21 @@ class _Node(abc.ABC):
             self,
             nodes: Nodes,
             index: Node,
-    ) -> tuple[tuple[direction, Edge, Literal[0, 1]], ...]:
+    ) -> tuple[tuple[_Pointer, Edge, Literal[0, 1]], ...]:
+        code = nodes.LUF.CODE
+        if code.ROTATED:
+            neighbors = []
+            for edge in sorted(code.INCIDENT_EDGES[index]):
+                endpoint: Literal[0, 1] = 1 if edge[0] == index else 0
+                neighbors.append((edge[endpoint], edge, endpoint))
+            return tuple(neighbors)
+
         provisional_neighbors: tuple[tuple[direction, Edge, Literal[0, 1]], ...]
         """During merging,
         node will look at neighbors in order of this list,
         so order matters!
         """
-        if isinstance(nodes.LUF.CODE.NOISE, noise.CodeCapacity):
+        if isinstance(code.NOISE, noise.CodeCapacity):
             i, j = index
             provisional_neighbors = (
                 ('N', ((i-1, j), index), 0),
@@ -759,7 +761,7 @@ class _Node(abc.ABC):
             u = ('U', (index, (i, j, t+1)), 1)
             e = ('E', (index, (i, j+1, t)), 1)
             s = ('S', (index, (i+1, j, t)), 1)
-            if isinstance(nodes.LUF.CODE.NOISE, noise.Phenomenological):
+            if isinstance(code.NOISE, noise.Phenomenological):
                 provisional_neighbors = (n, w, d, u, e, s)
             else: # 'circuit-level'
                 provisional_neighbors = (
@@ -792,7 +794,7 @@ class _Node(abc.ABC):
 
     @property
     def NEIGHBORS(self):
-        """Maps each pointer direction to an incident edge and the neighbor's endpoint index."""
+        """Maps each pointer to an incident edge and the neighbor's endpoint index."""
         return self._NEIGHBORS
 
     def reset(self):
@@ -803,9 +805,9 @@ class _Node(abc.ABC):
         self.next_cid = self.ID
         self.anyon = False
         self.next_anyon = False
-        self.pointer: direction = 'C'
+        self.pointer = 'C'
         self.busy = False
-        self.access: dict[direction, _Node] = {}
+        self.access = {}
 
     def make_defect(self):
         """Make the node a defect."""
@@ -887,15 +889,13 @@ class _Node(abc.ABC):
         self.active |= self.busy
 
     def burning(self):
-        """Burn edges whose endpoints point not along edge."""
-        owned_edges: dict[direction, tuple[Edge, Literal[1]]] = {pointer: (e, index)
-                       for pointer, (e, index) in self.NEIGHBORS.items()
-                       if index == 1}
-        for pointer, (e, index) in owned_edges.items():
-            if self.NODES.LUF.growth[e] is Growth.FULL:
-                if self.pointer != pointer:
-                    if self.NODES.dc[e[index]].pointer != self.OPPOSITE[pointer]:
-                        self.NODES.LUF.growth[e] = Growth.UNGROWN
+        """Burn each owned, fully grown edge unused by either endpoint's pointer."""
+        growth = self.NODES.LUF.growth
+        for pointer, (edge, endpoint) in self.NEIGHBORS.items():
+            if endpoint == 1 and growth[edge] is Growth.FULL and self.pointer != pointer:
+                neighbor = self.NODES.dc[edge[endpoint]]
+                if neighbor.NEIGHBORS.get(neighbor.pointer) != (edge, 0):
+                    growth[edge] = Growth.UNGROWN
 
     def peeling(self):
         """Peel self if leaf.

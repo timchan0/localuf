@@ -1,4 +1,4 @@
-"""Stim circuit-level noise for the unrotated surface code."""
+"""Stim circuit-level noise for surface codes."""
 
 from collections.abc import Iterable
 from itertools import chain, cycle
@@ -22,13 +22,23 @@ _EDGE_OFFSETS = {(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, -1), (0, 1, 1), (1, 1, 
 
 def _build_memory_circuit(
     d: int, *, rounds: int = _ROUNDS, demolition: bool = False, monolingual: bool = False,
+    rotated: bool = False,
 ) -> stim.Circuit:
     """Build a clean Z-memory experiment with graph coordinates on all detectors."""
     try:
         from lightstim.ir.builder import CircuitBuilder
         from lightstim.ir.qec_system import QECSystem
         from lightstim.ir.tracker import SyndromeTracker
-        from lightstim.qec_code.surface_code.unrotated import UnrotatedSurfaceCode
+        if rotated:
+            from lightstim.qec_code.surface_code.rotated import (
+                RotatedSurfaceCode, RotatedSurfaceCodeExtractionBlock,
+            )
+            patch = RotatedSurfaceCode(distance=d)
+            cnot_offsets = RotatedSurfaceCodeExtractionBlock.SCHEDULES['perpendicular']
+        else:
+            from lightstim.qec_code.surface_code.unrotated import UnrotatedSurfaceCode
+            patch = UnrotatedSurfaceCode(distance=d)
+            cnot_offsets = [(offset, offset) for offset in _CNOT_OFFSETS]
     except ModuleNotFoundError as exc:
         if exc.name != 'lightstim':
             raise
@@ -38,7 +48,7 @@ def _build_memory_circuit(
         ) from exc
 
     system = QECSystem()
-    system.add_patch(UnrotatedSurfaceCode(distance=d), name='memory')
+    system.add_patch(patch, name='memory')
     z_stabilizers = system.active_stabilizers_z
     tracker = SyndromeTracker(system.num_qubits, expected_num_logicals=system.num_logicals)
     builder = CircuitBuilder(tracker, system)
@@ -74,9 +84,12 @@ def _build_memory_circuit(
         extraction.append('RX', x_ancillas)
         extraction.append('R', z_ancillas)
     extraction.append('TICK')
-    for dx, dy in _CNOT_OFFSETS:
+    for x_offset, z_offset in cnot_offsets:
         targets = []
-        for stabilizers, ancilla_is_control in ((x_stabilizers, True), (z_stabilizers, False)):
+        for stabilizers, ancilla_is_control, (dx, dy) in (
+            (x_stabilizers, True, x_offset),
+            (z_stabilizers, False, z_offset),
+        ):
             for stabilizer in stabilizers:
                 x, y = stabilizer['syn_coord']
                 ancilla = stabilizer['syn_idx']
@@ -184,6 +197,7 @@ def _shift_edge(edge: Edge, delta_t: int) -> Edge:
 
 def _graphlike_edge(
     nodes: list[Node], logical_flip: bool, d: int, merge_equivalent_boundary_nodes: bool,
+    *, rotated: bool = False,
 ) -> Edge:
     if len(nodes) == 1:
         i, j, t = nodes[0]
@@ -196,7 +210,10 @@ def _graphlike_edge(
         raise ValueError(f'Unsupported Stim error mechanism with {nodes=} and {logical_flip=}.')
 
     u, v = sorted(nodes)
-    if tuple(b - a for a, b in zip(u, v)) not in _EDGE_OFFSETS:
+    if rotated:
+        if abs(u[1] - v[1]) > 1 or abs(u[2] - v[2]) > 1:
+            raise ValueError(f'Unexpected Stim edge {(u, v)} in the rotated surface-code graph.')
+    elif tuple(b - a for a, b in zip(u, v)) not in _EDGE_OFFSETS:
         raise ValueError(f'Unexpected Stim edge {(u, v)} in the unrotated surface-code graph.')
     if merge_equivalent_boundary_nodes:
         if u[1] == -1:
@@ -212,17 +229,22 @@ def _memory_edge_probabilities(
     window_height: int,
     *,
     merge_equivalent_boundary_nodes: bool = False,
+    rotated: bool = False,
 ) -> dict[Edge, float]:
     """Map a Z-memory detector error model to its finite decoding graph."""
     dem = dem.flattened()
     coords = dem.get_detector_coordinates()
-    expected_coords = {
-        (2*i, 2*j + 1, t) for t in range(1, window_height + 1) for i in range(d) for j in range(d - 1)
-    }
+    if rotated:
+        spatial_coords = [(2*i, 2*y) for y in range(1, d) for i in range(y % 2, d+1, 2)]
+    else:
+        spatial_coords = [(2*i, 2*j + 1) for i in range(d) for j in range(d-1)]
+    expected_coords = {(*xy, t) for t in range(1, window_height + 1) for xy in spatial_coords}
     if (dem.num_observables != 1 or len(coords) != len(expected_coords)
             or {tuple(coord) for coord in coords.values()} != expected_coords):
         raise ValueError('Unexpected detector coordinates or observable count for Stim Z memory.')
-    detectors = {k: (int(x)//2, int(y)//2, int(t) - 1) for k, (x, y, t) in coords.items()}
+    # Rotated Z checks are at even y, with the first detector column at y=2.
+    y_origin = 1 if rotated else 0
+    detectors = {k: (int(x)//2, int(y)//2 - y_origin, int(t) - 1) for k, (x, y, t) in coords.items()}
 
     probabilities: dict[Edge, float] = {}
     for instruction in dem:
@@ -235,16 +257,16 @@ def _memory_edge_probabilities(
         logical_flip = any(target.is_logical_observable_id() for target in targets)
         if not nodes and not logical_flip:
             continue
-        edge = _graphlike_edge(nodes, logical_flip, d, merge_equivalent_boundary_nodes)
+        edge = _graphlike_edge(nodes, logical_flip, d, merge_equivalent_boundary_nodes, rotated=rotated)
         probability, = instruction.args_copy()
         previous = probabilities.get(edge, 0.0)
         probabilities[edge] = probability + previous - 2 * probability * previous
     return probabilities
 
 
-def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edge, float]:
+def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int, *, rotated: bool = False) -> dict[Edge, float]:
     """Get one bulk layer of edges, anchored by their earliest endpoint."""
-    probabilities = _memory_edge_probabilities(dem, d, _ROUNDS + 1)
+    probabilities = _memory_edge_probabilities(dem, d, _ROUNDS + 1, rotated=rotated)
     layers: dict[int, dict[Edge, float]] = {1: {}, 2: {}}
     for edge, probability in probabilities.items():
         t = min(node[-1] for node in edge)
@@ -272,7 +294,10 @@ class StimCircuitLevel(Noise):
         merge_equivalent_boundary_nodes: bool = False,
         demolition: bool = False,
         monolingual: bool = False,
+        rotated: bool = False,
     ):
+        if rotated and (d < 3 or d % 2 == 0):
+            raise ValueError('The rotated surface code requires an odd distance of at least 3.')
         if d < 2:
             raise ValueError('The Stim backend requires distance of at least 2.')
         if window_height < 1:
@@ -282,10 +307,13 @@ class StimCircuitLevel(Noise):
         self._distance = d
         self._parametrization = parametrization
         self._demolition = demolition
+        self._rotated = rotated
         self._batch_height = window_height if commit_height is None else None
         self._merge_equivalent_boundary_nodes = merge_equivalent_boundary_nodes
         rounds = window_height - 1 if commit_height is None else _ROUNDS
-        self._clean_circuit = _build_memory_circuit(d, rounds=rounds, demolition=demolition, monolingual=monolingual)
+        self._clean_circuit = _build_memory_circuit(
+            d, rounds=rounds, demolition=demolition, monolingual=monolingual, rotated=rotated,
+        )
         probe_probabilities = self._dem_probabilities(_PROBE_NOISE_LEVEL)
         self._base_edges = tuple(sorted(probe_probabilities))
         if commit_height is None:
@@ -307,10 +335,11 @@ class StimCircuitLevel(Noise):
         )
         dem = noisy_circuit.detector_error_model()
         if self._batch_height is None:
-            return _steady_edge_probabilities(dem, self._distance)
+            return _steady_edge_probabilities(dem, self._distance, rotated=self._rotated)
         return _memory_edge_probabilities(
             dem, self._distance, self._batch_height,
             merge_equivalent_boundary_nodes=self._merge_equivalent_boundary_nodes,
+            rotated=self._rotated,
         )
 
     def _edge_probabilities(self, noise_level: float) -> dict[Edge, float]:

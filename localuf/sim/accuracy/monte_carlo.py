@@ -24,7 +24,7 @@ from localuf.decoders import MWPM
 
 def monte_carlo(
         sample_counts: dict[int, list[tuple[float, int]]],
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         decoder_class: Type[Decoder],
         noise: NoiseModel,
         scheme: DecodingScheme = 'batch',
@@ -44,7 +44,9 @@ def monte_carlo(
         If ``scheme`` is 'global batch',
         each sample count must be the same for all noise levels of a given distance.
         For a more detailed definition of 'sample', see ``_base_classes.Scheme.run``.
-    :param code_class: The class of the code; either ``localuf.Repetition`` or ``localuf.Surface``.
+    :param code_class: A code class or factory that accepts the distance, noise model,
+        and code options and returns a ``Code`` instance. Use
+        ``functools.partial(localuf.Surface, rotated=True)`` for the rotated surface code.
     :param decoder_class: The class of the decoder;
         available decoders are listed in ``localuf.decoders``.
     :param noise: The noise model.

@@ -7,11 +7,11 @@ Available codes:
 """
 
 from collections.abc import Iterable
-from functools import cache
+from functools import cache, cached_property
 from itertools import repeat, chain
 
 from localuf import constants
-from localuf.type_aliases import Coord, Edge, EdgeType, Node
+from localuf.type_aliases import CircuitLevelBackend, Coord, DecodingScheme, Edge, EdgeType, Node, NoiseModel, Parametrization
 from localuf._base_classes import Code
 from localuf._schemes import Batch
 
@@ -101,7 +101,7 @@ class Repetition(Code):
 
 
 class Surface(Code):
-    """The decoding graph of an unrotated surface code with boundaries.
+    """The decoding graph of a surface code with boundaries.
     
     Extends ``Code`` class.
     """
@@ -110,11 +110,45 @@ class Surface(Code):
     _CODE_DIMENSION = 2
     _SUPPORTS_STIM_CIRCUIT_LEVEL = True
 
+    def __init__(
+            self,
+            d: int,
+            noise: NoiseModel,
+            scheme: DecodingScheme = 'batch',
+            window_height: int | None = None,
+            commit_height: int | None = None,
+            buffer_height: int | None = None,
+            merge_equivalent_boundary_nodes: bool = False,
+            parametrization: Parametrization = 'balanced',
+            demolition: bool = False,
+            monolingual: bool = False,
+            _merge_redundant_edges: bool = True,
+            *,
+            circuit_level_backend: CircuitLevelBackend | None = None,
+            rotated: bool = False,
+    ):
+        """
+        :param rotated: use the rotated layout with Z detectors. Requires Stim
+            circuit-level noise and an odd distance of at least 3.
+        :param d: see ``Code.__init__`` for this and other shared parameters.
+        """
+        self._ROTATED = rotated
+        super().__init__(
+            d, noise, scheme, window_height, commit_height, buffer_height,
+            merge_equivalent_boundary_nodes, parametrization, demolition,
+            monolingual, _merge_redundant_edges, circuit_level_backend=circuit_level_backend,
+        )
+
+    @property
+    def ROTATED(self) -> bool:
+        """Whether the code uses the rotated layout."""
+        return self._ROTATED
+
     @property
     def DATA_QUBIT_COUNT(self) -> int:
         """Number of data qubits."""
         d = self.D
-        return d**2 + (d-1)**2
+        return d**2 if self.ROTATED else d**2 + (d-1)**2
 
     def _code_capacity_edges(
             self,
@@ -152,9 +186,13 @@ class Surface(Code):
 
     def _future_boundary_nodes(self, h) -> list[Node]:
         d = self.D
+        if self.ROTATED:
+            return [(i, j, h) for j in range(d-1) for i in range((j+1) % 2, d+1, 2)]
         return [(i, j, h) for i in range(d) for j in range(d-1)]
     
     def _redundant_boundary_nodes(self, h) -> list[Node]:
+        if self.ROTATED:
+            return []
         d = self.D
         return [(i, j, t) for i in range(d) for j, t in ((-1, -1), (d-1, h))]
 
@@ -292,6 +330,8 @@ class Surface(Code):
     @cache
     def index_to_id(self, index: Node):
         """Return ID of node at index (i, j) or (i, j, t)."""
+        if self.ROTATED:
+            return self._rotated_node_ids[index]
         d = self.D
         if len(index) == 2:
             i, j = index
@@ -315,6 +355,11 @@ class Surface(Code):
             else:  # not a boundary
                 boundary_count = 2*d*h if isinstance(self.SCHEME, Batch) else 2*d*h + d*(d-1)
                 return boundary_count + h*(d-1)*i + h*j + t
+
+    @cached_property
+    def _rotated_node_ids(self) -> dict[Node, int]:
+        nodes = sorted(self.NODES, key=lambda v: (not self.is_boundary(v), v))
+        return {v: k for k, v in enumerate(nodes)}
 
     def get_pos(
             self,

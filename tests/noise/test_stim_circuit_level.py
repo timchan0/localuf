@@ -1,4 +1,5 @@
 import builtins
+from functools import partial
 import random
 
 import pytest
@@ -6,6 +7,7 @@ import stim
 
 from localuf import Surface, sim
 from localuf.decoders import Actis, Macar, MWPM, Snowflake, UF
+from localuf.decoders.snowflake.constants import RESET
 from localuf.noise import CircuitLevel
 from localuf.noise import _stim
 
@@ -249,6 +251,196 @@ def test_frugal_runs_with_stim(lightstim, monkeypatch, schedule, circuit_options
     assert not decoder.syndrome
 
 
+@pytest.mark.parametrize(('options', 'message'), [
+    ({'noise': 'phenomenological'}, 'requires circuit-level noise'),
+    ({'circuit_level_backend': 'legacy'}, 'requires circuit-level noise'),
+    ({'_merge_redundant_edges': False}, 'merged redundant boundary edges'),
+    ({'d': 2}, 'odd distance'),
+    ({'d': 4}, 'odd distance'),
+])
+def test_rotated_surface_validates_configuration(options, message):
+    with pytest.raises(ValueError, match=message):
+        Surface(**({'d': 3, 'noise': 'circuit-level', 'rotated': True} | options))
+
+
+def test_distance_three_rotated_window(lightstim):
+    code = Surface(3, 'circuit-level', 'frugal', rotated=True)
+    a, b, c, d = (1, 0, 0), (3, 0, 0), (0, 1, 0), (2, 1, 0)
+    spatial_edges = {
+        (c, a), (a, d), (d, b),
+        ((1, -1, 0), a), ((3, -1, 0), b), (c, (0, 2, 0)), (d, (2, 2, 0)),
+    }
+    h = code.SCHEME.WINDOW_HEIGHT
+    assert code.ROTATED and code.DATA_QUBIT_COUNT == 9
+    assert 'rotated=True' in repr(code)
+    assert {v for v in code.DETECTORS if v[-1] == 0} == {a, b, c, d}
+    assert set(code.NODES) == {
+        code.raise_node(v, t) for t in range(h) for e in spatial_edges for v in e
+    } | {code.raise_node(v, h) for v in (a, b, c, d)}
+    assert {e for e in code.EDGES if e[0][-1] == e[1][-1]} == {
+        code.raise_edge(e, t) for t in range(h) for e in spatial_edges
+    }
+    assert ((0, 1, 1), (2, 1, 0)) in code.EDGES  # Time-diagonal hook.
+    assert len({code.index_to_id(v) for v in code.NODES}) == len(code.NODES)
+
+
+@pytest.mark.parametrize('height', [1, 5])
+def test_rotated_finite_memory(lightstim, height, circuit_options):
+    d, p = 5, 0.001
+    code = Surface(d, 'circuit-level', rotated=True, window_height=height, **circuit_options)
+    clean = code.NOISE._clean_circuit
+    assert clean.num_detectors == height * (d**2-1)//2
+    assert not clean.compile_detector_sampler().sample(2, append_observables=True).any()
+    noisy = _stim._noisy_memory_circuit(clean, 'balanced', p, demolition=circuit_options['demolition'])
+    assert len(noisy.shortest_graphlike_error()) == d
+
+    dem = noisy.detector_error_model().flattened()
+    coords = dem.get_detector_coordinates()
+    by_signature = {}
+    for instruction in dem:
+        if instruction.type != 'error':
+            continue
+        targets = instruction.targets_copy()
+        detectors = frozenset(
+            (int(x)//2, int(y)//2 - 1, int(t) - 1)
+            for target in targets if target.is_relative_detector_id()
+            for x, y, t in (coords[target.val],)
+        )
+        flips = any(target.is_logical_observable_id() for target in targets)
+        by_signature[detectors, flips] = instruction.args_copy()[0]
+    assert {
+        (frozenset(code.get_syndrome({e})), bool(code.get_logical_error({e}))): probability
+        for e, (probability, _) in code.NOISE.get_edge_weights(p).items()
+    } == pytest.approx(by_signature)
+
+
+@pytest.mark.parametrize('d', [3, 5])
+def test_rotated_snowflake_processors_and_pointers(lightstim, d):
+    code = Surface(d, 'circuit-level', 'frugal', rotated=True)
+    decoder = Snowflake(code)
+    h = code.SCHEME.WINDOW_HEIGHT
+    assert decoder.NODES.keys() == {v for v in code.NODES if v[-1] < h}
+    assert decoder.EDGES.keys() == {e for e in code.EDGES if all(v[-1] < h for v in e)}
+    assert {node.ID for node in decoder.NODES.values()} == set(range(len(decoder.NODES)))
+    assert max(decoder.NODES[v].ID for v in decoder.NODES if code.is_boundary(v)) < min(
+        decoder.NODES[v].ID for v in code.DETECTORS
+    )
+    for v, node in decoder.NODES.items():
+        assert {edge for edge, _ in node.NEIGHBORS.values()} == code.INCIDENT_EDGES[v] & decoder.EDGES.keys()
+        for pointer, (edge, endpoint) in node.NEIGHBORS.items():
+            neighbor = edge[endpoint]
+            assert edge[1-endpoint] == v
+            assert ('D' in pointer) == (neighbor[-1] < v[-1])
+        if v[-1] > 0:
+            below = decoder.NODES[code.raise_node(v, -1)]
+            assert node.ID < below.ID == decoder.id_below(node.ID)
+
+    labels = decoder._labels()
+    node_labels = decoder._labels(show_global=False)
+    assert {v for v in labels if labels[v] != node_labels[v]} == {(1, -1, h-1)}
+    with pytest.raises(ValueError, match='full unrooter'):
+        Snowflake(code, unrooter='simple')
+
+
+@pytest.mark.parametrize('eager_unroot', [False, True])
+def test_rotated_downward_hook_unroots_after_drop(lightstim, eager_unroot):
+    code = Surface(3, 'circuit-level', 'frugal', rotated=True)
+    decoder = Snowflake(code, eager_unroot=eager_unroot)
+    node = decoder.NODES[0, 1, 1]
+    assert node.NEIGHBORS['SSD'][0] == ((0, 1, 1), (2, 1, 0))
+    node.pointer = 'SSD'
+    node.defect = True
+    decoder.drop(set())
+    bottom = decoder.NODES[0, 1, 0]
+    assert bottom.pointer == 'SSD'
+    assert 'SSD' not in bottom.NEIGHBORS
+    if eager_unroot:
+        bottom.FRIENDSHIP.find_broken_pointers()
+        assert bottom.cid == RESET
+    else:
+        bottom.syncing()
+        assert bottom.next_cid == RESET
+    assert bottom.pointer == 'C'
+
+
+@pytest.mark.parametrize(('schedule', 'eager_unroot'), [
+    ('1:1', False), ('1:1', True), ('2:1', False), ('2:1', True),
+])
+def test_rotated_frugal_corrects_each_single_fresh_edge(lightstim, monkeypatch, schedule, eager_unroot):
+    code = Surface(3, 'circuit-level', 'frugal', rotated=True)
+    decoder = Snowflake(code, schedule=schedule, eager_unroot=eager_unroot)
+    scheme = code.SCHEME
+    for edge in code.NOISE._fresh_edges:
+        scheme.reset()
+        decoder.reset()
+        injections = iter([{edge}])
+        monkeypatch.setattr(code.NOISE, 'make_error', lambda _: next(injections, set()))
+        for _ in range(3 * scheme.WINDOW_HEIGHT):
+            scheme.advance(0.001, decoder)
+            assert scheme.get_logical_error() == 0
+        assert not (scheme.error or scheme.pairs.as_set or decoder.syndrome)
+
+
+def test_rotated_snowflake_bitstrings(lightstim):
+    code = Surface(3, 'circuit-level', 'frugal', rotated=True)
+    decoder = Snowflake(code, _include_timelike_lowest_edges=False)
+    h = code.SCHEME.WINDOW_HEIGHT
+    expected = [{(3, 0, h-1), (1, 0, h-1)}]
+    assert decoder._BITSTRING_CONVERTER.syndrome_vectors_to_sets(['1010']) == expected
+    assert decoder._BITSTRING_CONVERTER.sets_to_syndrome_vectors(expected) == ['1010']
+    from_vectors = decoder.generate_output(['1010']).copy()
+    decoder.reset()
+    assert decoder.generate_output(expected) == from_vectors
+    assert {len(bits) for bits in from_vectors} == {12}
+
+
+@pytest.mark.parametrize('scheme', ['batch', 'global batch', 'forward'])
+def test_rotated_uf_simulation(lightstim, monkeypatch, scheme):
+    code = Surface(3, 'circuit-level', scheme=scheme, rotated=True)
+    monkeypatch.setattr(_stim.random, 'random', random.Random(5).random)
+    assert code.SCHEME.run(UF(code), 0, 1)[0] == 0
+    code.SCHEME.run(UF(code), 0.015, 1)
+    if scheme == 'forward':
+        assert set(code.SCHEME._COMMIT_EDGES) == {e for e in code.EDGES if min(e[0][-1], e[1][-1]) < code.D}
+        monkeypatch.setattr(_stim.random, 'random', lambda: 0)
+        assert code.make_error(0.001) == {e for e in code.EDGES if min(e[0][-1], e[1][-1]) >= code.D}
+
+
+@pytest.mark.parametrize('merge_boundaries', [False, True])
+def test_rotated_macar_batch(lightstim, merge_boundaries):
+    code = Surface(5, 'circuit-level', rotated=True, merge_equivalent_boundary_nodes=merge_boundaries)
+    decoder = Macar(code)
+    for v, node in decoder.NODES.dc.items():
+        assert {e for e, _ in node.NEIGHBORS.values()} == code.INCIDENT_EDGES[v]
+
+    # This detector was disconnected from every boundary by the unrotated neighbor table.
+    syndrome = {(0, 1, 0)}
+    decoder.decode(syndrome)
+    assert code.get_syndrome(decoder.correction) == syndrome
+    assert decoder.NODES.labels().keys() == decoder.NODES.dc.keys()
+
+
+def test_rotated_macar_forward(lightstim, monkeypatch):
+    code = Surface(3, 'circuit-level', 'forward', rotated=True, commit_height=2, buffer_height=4)
+    decoder = Macar(code)
+    for edge in code.EDGES:
+        syndrome = code.get_syndrome({edge})
+        decoder.reset()
+        decoder.decode(syndrome)
+        assert code.get_syndrome(decoder.correction) == syndrome
+
+    monkeypatch.setattr(_stim.random, 'random', random.Random(5).random)
+    assert code.SCHEME.run(decoder, 0, 1)[0] == 0
+    code.SCHEME.run(decoder, 0.015, 2)
+    assert len(code.SCHEME.step_counts) == 2
+
+
+def test_actis_rejects_rotated_surface(lightstim):
+    code = Surface(3, 'circuit-level', rotated=True)
+    with pytest.raises(ValueError, match='Actis is incompatible with the rotated surface code'):
+        Actis(code)
+
+
 @pytest.mark.parametrize(('d', 'height'), [(2, 1), (3, 2), (3, 5)])
 @pytest.mark.parametrize('merge_boundaries', [False, True])
 def test_batch_uses_finite_z_memory(lightstim, monkeypatch, d, height, merge_boundaries):
@@ -321,6 +513,22 @@ def test_batch_and_forward_decode_with_stim(lightstim, monkeypatch, scheme, deco
 def test_batch_subset_sampling_requires_legacy(lightstim):
     with pytest.raises(NotImplementedError, match="requires circuit_level_backend='legacy'"):
         sim.accuracy.subset_sample([3], 0.001, 1, Surface, UF, 'circuit-level')
+
+
+def test_monte_carlo_accepts_rotated_code_factory(lightstim):
+    class RotatedSnowflake(Snowflake):
+        def __init__(self, code):
+            assert code.ROTATED
+            super().__init__(code)
+
+    result = sim.accuracy.monte_carlo(
+        {3: [(0, 1)]},
+        code_class=partial(Surface, rotated=True),
+        decoder_class=RotatedSnowflake,
+        noise='circuit-level',
+        scheme='frugal',
+    )
+    assert tuple(result[3, 0]) == (0, 3)
 
 
 @pytest.mark.parametrize('backend', ['legacy', 'stim'])

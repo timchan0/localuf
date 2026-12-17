@@ -24,6 +24,7 @@ class Code(abc.ABC):
     _LONG_AXIS: int
     _CODE_DIMENSION: int
     _SUPPORTS_STIM_CIRCUIT_LEVEL = False
+    _ROTATED = False
 
     def __init__(
             self,
@@ -74,7 +75,7 @@ class Code(abc.ABC):
         :param _merge_redundant_edges: whether to merge redundant boundary edges.
             Affects only circuit-level noise.
         :param circuit_level_backend: source of the circuit-level graph and edge probabilities.
-            Defaults to ``'stim'`` for the unrotated surface code with the batch,
+            Defaults to ``'stim'`` for the surface code with the batch,
             global batch, forward, or frugal scheme and merged redundant boundary edges.
             Other circuit-level configurations use ``'legacy'`` by default.
         """
@@ -94,6 +95,11 @@ class Code(abc.ABC):
         if circuit_level_backend == 'stim' and not _merge_redundant_edges:
             raise ValueError('Unmerged boundary edges require the legacy backend.')
         use_stim = stim_configuration and _merge_redundant_edges and circuit_level_backend != 'legacy'
+        if self._ROTATED and not use_stim:
+            raise ValueError(
+                'The rotated surface code requires circuit-level noise, the Stim backend, '
+                'and merged redundant boundary edges.'
+            )
 
         # INNER INIT START
         if 'batch' in scheme:
@@ -119,7 +125,7 @@ class Code(abc.ABC):
                     stim_noise = StimCircuitLevel(
                         d, h, parametrization,
                         merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
-                        demolition=demolition, monolingual=monolingual,
+                        demolition=demolition, monolingual=monolingual, rotated=self._ROTATED,
                     )
                     self._EDGES = stim_noise.window_edges
                     self._N_EDGES = len(self._EDGES)
@@ -169,7 +175,7 @@ class Code(abc.ABC):
                         raise ValueError('The Stim Frugal backend requires a window height of at least 2.')
                 stim_noise = StimCircuitLevel(
                     d, h, parametrization, commit_height=commit_height,
-                    demolition=demolition, monolingual=monolingual,
+                    demolition=demolition, monolingual=monolingual, rotated=self._ROTATED,
                 )
                 self._EDGES = stim_noise.window_edges
                 self._N_EDGES = len(self._EDGES)
@@ -227,7 +233,8 @@ class Code(abc.ABC):
         if (self._SUPPORTS_STIM_CIRCUIT_LEVEL and str(self.SCHEME) in _STIM_SCHEMES
                 and isinstance(self.NOISE, CircuitLevel)):
             backend = ", circuit_level_backend='legacy'"
-        return f"{self.__class__.__name__}({self.D}, '{self.NOISE}', scheme='{self.SCHEME}'{backend})"
+        layout = ', rotated=True' if self._ROTATED else ''
+        return f"{self.__class__.__name__}({self.D}, '{self.NOISE}', scheme='{self.SCHEME}'{backend}{layout})"
     
     @abc.abstractmethod
     def _code_capacity_edges(

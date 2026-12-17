@@ -14,7 +14,7 @@ class Macar(LUF):
     """Local UF where controller directly connects to each node.
     
     Extends ``LUF``.
-    Compatible only with surface code, and all schemes save frugal.
+    Compatible with unrotated and rotated surface codes and all schemes save frugal.
     """
 
     def __init__(self, code: Surface):
@@ -28,7 +28,7 @@ class Actis(LUF):
     """Strictly local UF i.e. controller only connects to node whose ID is 0.
     
     Extends ``LUF``.
-    Compatible only with surface code and batch scheme.
+    Compatible only with the unrotated surface code and batch scheme.
     """
 
     def __init__(self, code: Surface, _optimal=True):

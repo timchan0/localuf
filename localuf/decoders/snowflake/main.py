@@ -11,7 +11,7 @@ except ImportError:  # pragma: no cover
 
 import networkx as nx
 
-from localuf import constants, Repetition
+from localuf import constants, Repetition, Surface
 from localuf.decoders.snowflake.constants import RESET, Stage
 from localuf.noise import CodeCapacity
 from localuf.type_aliases import Edge, Node, Coord, MetricName
@@ -20,6 +20,26 @@ from localuf.decoders.policies import DecodeDrawer
 from localuf._base_classes import Code
 from localuf._schemes import Frugal
 from localuf.decoders._base_uf import direction, BaseUF
+
+
+# Express the rotated graph's displacements as pointer directions. A D still
+# denotes a downward pointer even when the edge also spans two spatial sites.
+_ROTATED_NEIGHBOR_OFFSETS: dict[direction, tuple[int, int, int]] = {
+    'NNU': (-2, 0, 1),
+    'NW': (-1, -1, 0),
+    'NWU': (-1, -1, 1),
+    'NE': (-1, 1, 0),
+    'NEU': (-1, 1, 1),
+    'W': (0, -1, 0),
+    'D': (0, 0, -1),
+    'U': (0, 0, 1),
+    'E': (0, 1, 0),
+    'SWD': (1, -1, -1),
+    'SW': (1, -1, 0),
+    'SED': (1, 1, -1),
+    'SE': (1, 1, 0),
+    'SSD': (2, 0, -1),
+}
 
 
 class Snowflake(BaseUF):
@@ -65,8 +85,10 @@ class Snowflake(BaseUF):
         :param _neighbor_order: optionally customizes the order in which each node checks its neighbors.
             For the repetition code, this should be an iterable of the four directions
             ('W', 'E', 'D', 'U') in some order.
-            For the surface code, this should be an iterable of the twelve directions
+            For the unrotated surface code, this should be an iterable of the twelve directions
             ('NWD', 'N', 'NU', 'WD', 'W', 'D', 'U', 'E', 'EU', 'SD', 'S', 'SEU') in some order.
+            For the rotated surface code the default is
+            ('NNU', 'NW', 'NWU', 'NE', 'NEU', 'W', 'D', 'U', 'E', 'SWD', 'SW', 'SED', 'SE', 'SSD').
             Technically you can exclude the ones which are not part of the decoding the graph
             e.g. the diagonal directions (comprising >=2 characters) for phenomenological noise,
             but if you accidentally exclude a relevant direction
@@ -80,6 +102,9 @@ class Snowflake(BaseUF):
             raise ValueError('Snowflake incompatible with code capacity noise model.')
         if not isinstance(code.SCHEME, Frugal):
             raise ValueError('Snowflake only compatible with frugal scheme i.e. `code.SCHEME` must be `Frugal`.')
+        self._rotated = isinstance(code, Surface) and code.ROTATED
+        if self._rotated and unrooter == 'simple':
+            raise ValueError('Rotated Snowflake requires the full unrooter.')
         super().__init__(code)
         self._SCHEDULE: _Schedule = (_TwoOne if schedule == '2:1' else _OneOne)(self)
         window_height = self.CODE.SCHEME.WINDOW_HEIGHT
@@ -90,9 +115,11 @@ class Snowflake(BaseUF):
         if _neighbor_order is None:
             if isinstance(code, Repetition):
                 _neighbor_order = ('W', 'E', 'D', 'U')
-            else:  # Surface
+            elif self._rotated:
+                _neighbor_order = _ROTATED_NEIGHBOR_OFFSETS
+            else:
                 _neighbor_order = ('NWD', 'N', 'NU', 'WD', 'W', 'D', 'U', 'E', 'EU', 'SD', 'S', 'SEU')
-        self._NEIGHBOR_ORDER: Iterable[direction] = _neighbor_order
+        self._NEIGHBOR_ORDER = tuple(_neighbor_order)
         self._NODES = {v: _Node(
             self,
             v,
@@ -106,7 +133,10 @@ class Snowflake(BaseUF):
         """The current stage of the decoder.
         Only used for ``draw_growth`` when ``show_global = True``.
         """
-        self._BITSTRING_CONVERTER = (_Repetition if type(code) is Repetition else _Surface)(code.D, window_height)
+        if self._rotated:
+            self._BITSTRING_CONVERTER = _RotatedSurface(code, self.EDGES)
+        else:
+            self._BITSTRING_CONVERTER = (_Repetition if isinstance(code, Repetition) else _Surface)(code.D, window_height)
         self._LOWEST_EDGES = tuple(self.EDGES[e] for e in self._BITSTRING_CONVERTER.lowest_edges(
             str(code.NOISE),
             _include_timelike_lowest_edges=_include_timelike_lowest_edges,
@@ -115,9 +145,10 @@ class Snowflake(BaseUF):
         For repetition code, the edges are ordered
         first by type (up, east)
         then by y-coordinate (west to east).
-        For surface code, the edges are ordered
+        For unrotated surface code, the edges are ordered
         first by type (up, south_down, east_up, south_east_up, south, east),
         then by x-coordinate (north to south), then by y-coordinate (west to east).
+        For rotated surface code, the edges are ordered lexicographically by endpoints.
         If ``__init__`` was called with ``_include_timelike_lowest_edges = False``,
         the purely timelike (i.e. 'up') edges are excluded.
         """
@@ -176,7 +207,16 @@ class Snowflake(BaseUF):
                 return 2 * (h-1 - t) + 1
             else:
                 return 2*h + (d-1)*(h-1 - t) + j
-        else:  # 3
+        elif self._rotated:
+            i, j, t = index
+            sites_per_column = (d+1) // 2
+            sheet = h-1 - t
+            if j == -1:
+                return (d+1)*sheet + i//2
+            if j == d-1:
+                return (d+1)*sheet + sites_per_column + i//2
+            return (d+1)*h + sites_per_column*((d-1)*sheet + j) + i//2
+        else:  # unrotated surface code
             i, j, t = index
             if j == -1:
                 return 2*d * (h-1 - t) + i
@@ -201,6 +241,8 @@ class Snowflake(BaseUF):
         h = self.CODE.SCHEME.WINDOW_HEIGHT
         if isinstance(self.CODE, Repetition):
             delta = 2 if id_<2*h else d-1
+        elif self._rotated:
+            delta = d+1 if id_<(d+1)*h else (d**2-1)//2
         else:  # Surface
             delta = 2*d if id_<2*d*h else d*(d-1)
         return id_ + delta
@@ -384,8 +426,7 @@ class Snowflake(BaseUF):
         result = {v: node.label(show_2_1_schedule_variables)
                   for v, node in self.NODES.items()}
         if show_global:
-            t = self.CODE.SCHEME.WINDOW_HEIGHT - 1
-            top_left = (0, -1, t) if self.CODE.DIMENSION == 3 else (-1, t)
+            top_left = min(self.NODES.values(), key=lambda node: node.ID).INDEX
             result[top_left] = str(self._stage) + result[top_left]
         return result
 
@@ -906,6 +947,34 @@ class _Surface(_BitstringConverter):
             raise NotImplementedError(f"Noise model {noise_model} not implemented for surface code.")
 
 
+class _RotatedSurface(_BitstringConverter):
+    def __init__(self, code: Code, edges: Iterable[Edge]):
+        h = code.SCHEME.WINDOW_HEIGHT
+        super().__init__(code.D, h)
+        top_detectors = (v for v in code.DETECTORS if v[-1] == h-1)
+        self._detectors = tuple(sorted(top_detectors, key=lambda v: (-v[0], v[1])))
+        self._floor_edges = tuple(sorted(e for e in edges if min(e[0][-1], e[1][-1]) == 0))
+
+    @property
+    def LENGTH(self):
+        return len(self._detectors)
+
+    def _syndrome_vector_to_set(self, vector):
+        if len(vector) != self.LENGTH:
+            raise ValueError(f'Rotated surface code expects a syndrome vector of length {self.LENGTH}.')
+        return {v for v, bit in zip(self._detectors, vector) if bit == '1'}
+
+    def _set_to_syndrome_vector(self, syndrome):
+        if syndrome.difference(self._detectors):
+            raise ValueError('Rotated surface code syndrome must contain only detectors in the top sheet.')
+        return ''.join('1' if v in syndrome else '0' for v in self._detectors)
+
+    def lowest_edges(self, noise_model, _include_timelike_lowest_edges=True):
+        if _include_timelike_lowest_edges:
+            return self._floor_edges
+        return tuple((u, v) for u, v in self._floor_edges if u[:-1] != v[:-1])
+
+
 class NodeEdgeMixin(abc.ABC):
     """Mixin class for ``_Node`` and ``_Edge``."""
 
@@ -1014,7 +1083,14 @@ class _Node(NodeEdgeMixin):
                 'D': (((j, t-1), index), 0),
                 'U': ((index, (j, t+1)), 1),
             }
-        else:  # Surface
+        elif snowflake._rotated:
+            i, j, t = index
+            neighbors = {}
+            for pointer, (di, dj, dt) in _ROTATED_NEIGHBOR_OFFSETS.items():
+                neighbor = (i+di, j+dj, t+dt)
+                neighbors[pointer] = ((neighbor, index), 0) if neighbor < index else ((index, neighbor), 1)
+            return neighbors
+        else:  # unrotated surface code
             i, j, t = index
             return {
                 'NWD': (((i-1, j-1, t-1), index), 0),

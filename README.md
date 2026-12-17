@@ -13,7 +13,7 @@ so it can be installed by running `pip install localuf`.
 
 ### Stim circuit-level noise for the surface code
 
-For the unrotated surface code with Batch, Global Batch, Forward, or Frugal decoding,
+For the surface code with Batch, Global Batch, Forward, or Frugal decoding,
 localuf derives the decoding graph and edge probabilities from a Stim detector
 error model by default. Install the pinned LightStim source to use this backend.
 
@@ -45,8 +45,24 @@ Forward and Frugal tile a steady-state layer from the interior of the detector
 error model and sample new faults only in the freshly discovered region.
 Use `scheme='frugal'` with `Snowflake`.
 
+Pass `rotated=True` to select the rotated layout at odd distances of at least 3.
+The rotated circuit uses LightStim's perpendicular CNOT schedule. Each detector
+adjacent to a spatial boundary has its own boundary node on that side.
+
+```python
+from localuf import Surface
+from localuf.decoders import Snowflake
+
+code = Surface(5, 'circuit-level', scheme='frugal', rotated=True)
+decoder = Snowflake(code)
+failures, slenderness = code.SCHEME.run(decoder, noise_level=0.001, n=10)
+```
+
+The rotated layout uses the Stim backend and Snowflake's full unrooter.
+Use `scheme='forward'` with `Macar` or `UF` for overlapping-window decoding of the rotated code.
+
 Use `circuit_level_backend='legacy'` on `Surface` or the simulation helpers to
-reproduce the previous model without installing LightStim or to run circuit-level
+reproduce the previous unrotated model without installing LightStim or to run circuit-level
 subset sampling. Unmerged redundant boundary edges use the legacy backend.
 
 The legacy backend preserves a known overcount in the published model.
