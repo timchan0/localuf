@@ -11,6 +11,10 @@ from localuf.noise.main import Noise
 from localuf.type_aliases import CircuitLevelBackend, Coord, Edge, EdgeType, Parametrization, NoiseModel, Node, DecodingScheme
 from localuf._schemes import Scheme, Batch, Global, Forward, Frugal
 from localuf.noise import CircuitLevel, CodeCapacity, Phenomenological
+from localuf.noise._stim import StimCircuitLevel
+
+
+_STIM_SCHEMES = ('batch', 'global batch', 'forward', 'frugal')
 
 
 class Code(abc.ABC):
@@ -70,20 +74,23 @@ class Code(abc.ABC):
         :param _merge_redundant_edges: whether to merge redundant boundary edges.
             Affects only circuit-level noise.
         :param circuit_level_backend: source of the circuit-level graph and edge probabilities.
-            Defaults to ``'stim'`` for the unrotated surface code with the frugal scheme
-            and merged redundant boundary edges.
+            Defaults to ``'stim'`` for the unrotated surface code with the batch,
+            global batch, forward, or frugal scheme and merged redundant boundary edges.
             Other circuit-level configurations use ``'legacy'`` by default.
         """
         self._D = d
         self._MERGED_EQUIVALENT_BOUNDARY_NODES = merge_equivalent_boundary_nodes
 
         stim_configuration = (
-            self._SUPPORTS_STIM_CIRCUIT_LEVEL and noise == 'circuit-level' and scheme == 'frugal'
+            self._SUPPORTS_STIM_CIRCUIT_LEVEL and noise == 'circuit-level' and scheme in _STIM_SCHEMES
         )
         if circuit_level_backend not in (None, 'stim', 'legacy'):
             raise ValueError(f'Unknown circuit-level backend {circuit_level_backend!r}.')
         if circuit_level_backend == 'stim' and not stim_configuration:
-            raise ValueError("The Stim backend requires Surface with circuit-level noise and scheme='frugal'.")
+            raise ValueError(
+                'The Stim backend requires Surface with circuit-level noise and a supported decoding scheme '
+                f'{_STIM_SCHEMES}.'
+            )
         if circuit_level_backend == 'stim' and not _merge_redundant_edges:
             raise ValueError('Unmerged boundary edges require the legacy backend.')
         use_stim = stim_configuration and _merge_redundant_edges and circuit_level_backend != 'legacy'
@@ -108,6 +115,15 @@ class Code(abc.ABC):
                         merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
                     )
                     self._NOISE = Phenomenological(self.EDGES)
+                elif use_stim:
+                    stim_noise = StimCircuitLevel(
+                        d, h, parametrization,
+                        merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
+                        demolition=demolition, monolingual=monolingual,
+                    )
+                    self._EDGES = stim_noise.window_edges
+                    self._N_EDGES = len(self._EDGES)
+                    self._NOISE = stim_noise
                 else:  # noise == 'circuit-level'
                     self._N_EDGES, self._EDGES, edge_dict, merges = self._circuit_level_edges(
                         h=h,
@@ -146,12 +162,14 @@ class Code(abc.ABC):
                 _,  fresh_edges = self._phenomenological_edges(commit_height, True, t_start=buffer_height)
                 self._NOISE = Phenomenological(fresh_edges, all_edges=self._EDGES)
             elif use_stim:
-                from localuf.noise._stim import StimCircuitLevel
-
-                if commit_height != 1:
-                    raise ValueError('The Stim backend requires commit_height=1.')
+                if scheme == 'frugal':
+                    if commit_height != 1:
+                        raise ValueError('The Stim Frugal backend requires commit_height=1.')
+                    if h < 2:
+                        raise ValueError('The Stim Frugal backend requires a window height of at least 2.')
                 stim_noise = StimCircuitLevel(
-                    d, h, parametrization, demolition=demolition, monolingual=monolingual,
+                    d, h, parametrization, commit_height=commit_height,
+                    demolition=demolition, monolingual=monolingual,
                 )
                 self._EDGES = stim_noise.window_edges
                 self._N_EDGES = len(self._EDGES)
@@ -206,7 +224,8 @@ class Code(abc.ABC):
 
     def __repr__(self) -> str:
         backend = ''
-        if self._SUPPORTS_STIM_CIRCUIT_LEVEL and isinstance(self.SCHEME, Frugal) and isinstance(self.NOISE, CircuitLevel):
+        if (self._SUPPORTS_STIM_CIRCUIT_LEVEL and str(self.SCHEME) in _STIM_SCHEMES
+                and isinstance(self.NOISE, CircuitLevel)):
             backend = ", circuit_level_backend='legacy'"
         return f"{self.__class__.__name__}({self.D}, '{self.NOISE}', scheme='{self.SCHEME}'{backend})"
     

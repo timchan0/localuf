@@ -11,11 +11,11 @@ and [Macar/Actis](https://quantum-journal.org/papers/q-2023-11-14-1183/).
 localuf is available as a [PyPI package](https://pypi.org/project/localuf/)
 so it can be installed by running `pip install localuf`.
 
-### Snowflake with circuit-level noise
+### Stim circuit-level noise for the surface code
 
-For the unrotated surface code with the Frugal scheme, localuf
-derives the decoding window and edge probabilities from a Stim detector error
-model. Install the pinned LightStim source to use this backend.
+For the unrotated surface code with Batch, Global Batch, Forward, or Frugal decoding,
+localuf derives the decoding graph and edge probabilities from a Stim detector
+error model by default. Install the pinned LightStim source to use this backend.
 
 ```sh
 pip install 'lightstim @ git+https://github.com/QuTone/LightStim.git@c44e622c00e638474eb95d327d202b49d0a75d5f'
@@ -23,10 +23,12 @@ pip install 'lightstim @ git+https://github.com/QuTone/LightStim.git@c44e622c00e
 
 ```python
 from localuf import Surface
-from localuf.decoders import Snowflake
+from localuf.decoders import MWPM
 
-code = Surface(3, 'circuit-level', scheme='frugal')
-failures, slenderness = code.SCHEME.run(Snowflake(code), noise_level=0.001, n=10)
+code = Surface(3, 'circuit-level', scheme='batch')  # Also works with scheme='forward'.
+decoder = MWPM(code)
+decoder.set_noise_level(0.001)
+failures, slenderness = code.SCHEME.run(decoder, noise_level=0.001, n=10)
 ```
 
 The model uses only Z detectors. By default, each steady-state round has four
@@ -37,11 +39,15 @@ gives each an independent error at the parametrization's measurement rate.
 adds two Hadamard layers on the X ancillas. Demolition alone gives six steps
 per round, monolingual operation alone gives seven, and both together give eight.
 
-Frugal samples edges from the interior of the detector error model and retains
-its usual warm-up, final cycle, and cleanup. Use `circuit_level_backend='legacy'`
-on `Surface` or on the Monte Carlo, Frugal runtime, and Frugal latency helpers
-to reproduce the previous model without installing LightStim. Unmerged boundary
-edges require the legacy backend.
+Batch and Global Batch use a finite Z-memory circuit with `window_height - 1`
+syndrome rounds. Destructive data readout provides the final detector layer.
+Forward and Frugal tile a steady-state layer from the interior of the detector
+error model and sample new faults only in the freshly discovered region.
+Use `scheme='frugal'` with `Snowflake`.
+
+Use `circuit_level_backend='legacy'` on `Surface` or the simulation helpers to
+reproduce the previous model without installing LightStim or to run circuit-level
+subset sampling. Unmerged redundant boundary edges use the legacy backend.
 
 The legacy backend preserves a known overcount in the published model.
 At a non-corner west boundary, the fourth CNOT is absent and the data qubit

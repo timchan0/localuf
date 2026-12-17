@@ -18,6 +18,7 @@ def _sfCL_merged(request):
         noise='circuit-level',
         window_height=h,
         merge_equivalent_boundary_nodes=True,
+        circuit_level_backend='legacy',
     )
 
 

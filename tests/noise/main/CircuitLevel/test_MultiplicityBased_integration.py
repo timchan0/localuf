@@ -10,7 +10,7 @@ from localuf.type_aliases import Edge, FourInts
 def test_init(d: int):
 
     sf1 = Surface(d, 'circuit-level', _merge_redundant_edges=False)
-    sf2 = Surface(d, 'circuit-level')
+    sf2 = Surface(d, 'circuit-level', circuit_level_backend='legacy')
     sf2_edges = set(sf2.EDGES)
 
     # manually merge edges of sf1

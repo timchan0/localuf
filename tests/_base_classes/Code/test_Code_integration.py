@@ -67,7 +67,7 @@ def test_INCIDENT_EDGES_circuit_level():
 
 
 def test_INCIDENT_EDGES_circuit_level_merge():
-    sf = Surface(3, 'circuit-level')
+    sf = Surface(3, 'circuit-level', circuit_level_backend='legacy')
     # boundary node
     assert sf.INCIDENT_EDGES[0, -1, 0] == {
         # cardinals

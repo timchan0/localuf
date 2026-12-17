@@ -174,12 +174,16 @@ def monte_carlo_special(
         demolition: bool = False,
         monolingual: bool = False,
         _merge_redundant_edges: bool = True,
+        *,
+        circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_decoder_class,
 ):
     """Make threshold data where
     code noise model is circuit-level;
     decoder noise model, phenomenological.
     
+    :param circuit_level_backend: circuit-level backend passed to ``code_class`` when specified.
+
     Input & output same as for ``monte_carlo``.
     """
     if isinstance(ns, int):
@@ -188,6 +192,7 @@ def monte_carlo_special(
         raise ValueError('Sequence ns must have same length as noise_levels')
     mi = MultiIndex.from_product([list(ds), list(noise_levels)], names=['d', 'p'])
     df = DataFrame(columns=mi)
+    backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
     for d in ds:
         code = code_class(
             d,
@@ -196,6 +201,7 @@ def monte_carlo_special(
             demolition=demolition,
             monolingual=monolingual,
             _merge_redundant_edges=_merge_redundant_edges,
+            **backend_options,
         )
         decoder = decoder_class(
             code_class(d, noise='phenomenological'),
@@ -215,10 +221,13 @@ def subset_sample(
         noise: NoiseModel,
         parametrization: Parametrization = 'balanced',
         tol: float = 5e-1,
+        *,
+        circuit_level_backend: CircuitLevelBackend | None = None,
 ):
     """Make threshold data for any decoder using subset sampling.
-    
-    
+
+    :param circuit_level_backend: use ``'legacy'`` for circuit-level subset sampling.
+
     :return df: A DataFrame indexed by (distance, error weight), with columns:
         1. 'subset prob' probability of error of that weight, given distance.
         2. 'survival prob' complement of cumulative sum of 'subset prob'.
@@ -226,11 +235,13 @@ def subset_sample(
         4. 'n' shot count.
     """
     ls = []
+    backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
     for d in ds:
         code = code_class(
             d,
             noise=noise,
             parametrization=parametrization,
+            **backend_options,
         )
         decoder = decoder_class(code)
         ls.append(decoder.subset_sample(noise_level, n, tol=tol))

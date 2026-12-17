@@ -1,4 +1,4 @@
-"""Stim circuit-level noise for the unrotated surface code with Frugal."""
+"""Stim circuit-level noise for the unrotated surface code."""
 
 from collections.abc import Iterable
 from itertools import chain, cycle
@@ -16,11 +16,13 @@ _PROBE_NOISE_LEVEL = 1e-3
 # Both stabilizer types use these offsets in LightStim's patch coordinates.
 _CNOT_OFFSETS = ((0, -1), (1, 0), (-1, 0), (0, 1))
 _MEASURE_RESETS = {'M': ('R', 'MR'), 'MX': ('RX', 'MRX')}
-# Displacements in the orientation used by Snowflake's surface-code pointers.
+# Displacements in localuf's unrotated surface-code graph.
 _EDGE_OFFSETS = {(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, -1), (0, 1, 1), (1, 1, 1)}
 
 
-def _build_memory_circuit(d: int, *, demolition: bool = False, monolingual: bool = False) -> stim.Circuit:
+def _build_memory_circuit(
+    d: int, *, rounds: int = _ROUNDS, demolition: bool = False, monolingual: bool = False,
+) -> stim.Circuit:
     """Build a clean Z-memory experiment with graph coordinates on all detectors."""
     try:
         from lightstim.ir.builder import CircuitBuilder
@@ -37,8 +39,28 @@ def _build_memory_circuit(d: int, *, demolition: bool = False, monolingual: bool
 
     system = QECSystem()
     system.add_patch(UnrotatedSurfaceCode(distance=d), name='memory')
-    x_stabilizers = system.active_stabilizers_x
     z_stabilizers = system.active_stabilizers_z
+    tracker = SyndromeTracker(system.num_qubits, expected_num_logicals=system.num_logicals)
+    builder = CircuitBuilder(tracker, system)
+    data_bases = dict.fromkeys(sorted(system.data_indices), 'Z')
+    builder.write_coordinates()
+    # In demolition mode the noise injector adds faults to the ancilla resets.
+    builder.initialize(data_bases, n=system.num_qubits, noiseless=demolition)
+    builder.circuit.append('TICK')
+
+    if rounds == 0:
+        # LightStim's Z-only readout requires a preceding syndrome round.
+        builder.circuit.append('M', list(data_bases))
+        records = {q: stim.target_rec(i - len(data_bases)) for i, q in enumerate(data_bases)}
+        for stabilizer in z_stabilizers:
+            builder.circuit.append(
+                'DETECTOR', [records[q] for q in stabilizer['data_indices']], (*stabilizer['syn_coord'], 1),
+            )
+        logical_z = next(op for op in system.logical_ops if op['type'] == 'Z')
+        builder.circuit.append('OBSERVABLE_INCLUDE', [records[q] for q in logical_z['data_indices']], 0)
+        return builder.to_stim_circuit()
+
+    x_stabilizers = system.active_stabilizers_x
     x_ancillas = sorted(system.active_syndrome_indices_x)
     z_ancillas = sorted(system.active_syndrome_indices_z)
     ancillas = x_ancillas + z_ancillas  # Preserve the X-then-Z measurement record order.
@@ -71,18 +93,11 @@ def _build_memory_circuit(d: int, *, demolition: bool = False, monolingual: bool
         extraction.append('MX', x_ancillas)
         extraction.append('M', z_ancillas)
 
-    tracker = SyndromeTracker(system.num_qubits, expected_num_logicals=system.num_logicals)
-    builder = CircuitBuilder(tracker, system)
-    data_bases = dict.fromkeys(sorted(system.data_indices), 'Z')
-    builder.write_coordinates()
-    # In demolition mode the noise injector adds faults to the ancilla resets.
-    builder.initialize(data_bases, n=system.num_qubits, noiseless=demolition)
-    builder.circuit.append('TICK')
-    builder.apply_syndrome_extraction(extraction, rounds=_ROUNDS, z_only=True)
+    builder.apply_syndrome_extraction(extraction, rounds=rounds, z_only=True)
     builder.apply_data_readout(data_bases, z_only=True)
     coords = [stabilizer['syn_coord'] for stabilizer in z_stabilizers]
     return _finish_memory_circuit(
-        builder.to_stim_circuit(), coords, demolition=demolition, monolingual=monolingual,
+        builder.to_stim_circuit(), coords, rounds=rounds, demolition=demolition, monolingual=monolingual,
     )
 
 
@@ -90,6 +105,7 @@ def _finish_memory_circuit(
     circuit: stim.Circuit,
     final_coords: Iterable[tuple[int, int]],
     *,
+    rounds: int,
     demolition: bool,
     monolingual: bool,
 ) -> stim.Circuit:
@@ -115,7 +131,7 @@ def _finish_memory_circuit(
                     following.remove(reset)
                     fused += 1
         readouts_per_round = 1 if monolingual else 2
-        if fused != readouts_per_round * (_ROUNDS - 1):
+        if fused != readouts_per_round * (rounds - 1):
             raise ValueError('Unexpected LightStim readout/reset layout in the surface-code circuit.')
 
     result = stim.Circuit()
@@ -128,7 +144,7 @@ def _finish_memory_circuit(
                 coord = next(coords, None)
                 if coord is None:
                     raise ValueError('Unexpected coordinate-free detector in the LightStim circuit.')
-                result.append('DETECTOR', instruction.targets_copy(), (*coord, _ROUNDS + 1))
+                result.append('DETECTOR', instruction.targets_copy(), (*coord, rounds + 1))
             else:
                 result.append(instruction)
     if next(coords, None) is not None:
@@ -166,7 +182,9 @@ def _shift_edge(edge: Edge, delta_t: int) -> Edge:
     return (*u[:-1], u[-1] + delta_t), (*v[:-1], v[-1] + delta_t)
 
 
-def _graphlike_edge(nodes: list[Node], logical_flip: bool, d: int) -> Edge:
+def _graphlike_edge(
+    nodes: list[Node], logical_flip: bool, d: int, merge_equivalent_boundary_nodes: bool,
+) -> Edge:
     if len(nodes) == 1:
         i, j, t = nodes[0]
         # At d=2 the detector is adjacent to both boundaries. L0 crosses the west edge.
@@ -179,24 +197,34 @@ def _graphlike_edge(nodes: list[Node], logical_flip: bool, d: int) -> Edge:
 
     u, v = sorted(nodes)
     if tuple(b - a for a, b in zip(u, v)) not in _EDGE_OFFSETS:
-        raise ValueError(f'Stim edge {(u, v)} is incompatible with Snowflake neighbours.')
+        raise ValueError(f'Unexpected Stim edge {(u, v)} in the unrotated surface-code graph.')
+    if merge_equivalent_boundary_nodes:
+        if u[1] == -1:
+            u = (0, -1, 0)
+        elif v[1] == d - 1:
+            v = (0, d - 1, 0)
     return u, v
 
 
-def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edge, float]:
-    """Get one bulk layer of edges, anchored by their earliest endpoint."""
+def _memory_edge_probabilities(
+    dem: stim.DetectorErrorModel,
+    d: int,
+    window_height: int,
+    *,
+    merge_equivalent_boundary_nodes: bool = False,
+) -> dict[Edge, float]:
+    """Map a Z-memory detector error model to its finite decoding graph."""
     dem = dem.flattened()
     coords = dem.get_detector_coordinates()
     expected_coords = {
-        (2*i, 2*j + 1, t) for t in range(1, _ROUNDS + 2) for i in range(d) for j in range(d - 1)
+        (2*i, 2*j + 1, t) for t in range(1, window_height + 1) for i in range(d) for j in range(d - 1)
     }
     if (dem.num_observables != 1 or len(coords) != len(expected_coords)
             or {tuple(coord) for coord in coords.values()} != expected_coords):
         raise ValueError('Unexpected detector coordinates or observable count for Stim Z memory.')
-    detectors = {k: (int(x)//2, int(y)//2, int(t)) for k, (x, y, t) in coords.items()}
+    detectors = {k: (int(x)//2, int(y)//2, int(t) - 1) for k, (x, y, t) in coords.items()}
 
-    # The first syndrome sheet is at t=1 and the final data-readout sheet at t=6.
-    layers: dict[int, dict[Edge, float]] = {2: {}, 3: {}}
+    probabilities: dict[Edge, float] = {}
     for instruction in dem:
         if instruction.type != 'error':
             continue
@@ -207,13 +235,21 @@ def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edg
         logical_flip = any(target.is_logical_observable_id() for target in targets)
         if not nodes and not logical_flip:
             continue
-        edge = _graphlike_edge(nodes, logical_flip, d)
+        edge = _graphlike_edge(nodes, logical_flip, d, merge_equivalent_boundary_nodes)
+        probability, = instruction.args_copy()
+        previous = probabilities.get(edge, 0.0)
+        probabilities[edge] = probability + previous - 2 * probability * previous
+    return probabilities
+
+
+def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edge, float]:
+    """Get one bulk layer of edges, anchored by their earliest endpoint."""
+    probabilities = _memory_edge_probabilities(dem, d, _ROUNDS + 1)
+    layers: dict[int, dict[Edge, float]] = {1: {}, 2: {}}
+    for edge, probability in probabilities.items():
         t = min(node[-1] for node in edge)
         if t in layers:
-            edge = _shift_edge(edge, -t)
-            probability, = instruction.args_copy()
-            previous = layers[t].get(edge, 0.0)
-            layers[t][edge] = probability + previous - 2 * probability * previous
+            layers[t][_shift_edge(edge, -t)] = probability
 
     first, second = layers.values()
     if first.keys() != second.keys() or any(
@@ -224,7 +260,7 @@ def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edg
 
 
 class StimCircuitLevel(Noise):
-    """Sample graphlike Stim error mechanisms in the fresh region of a Frugal window."""
+    """Sample graphlike Stim error mechanisms in a batch or the fresh region of a stream."""
 
     def __init__(
         self,
@@ -232,22 +268,33 @@ class StimCircuitLevel(Noise):
         window_height: int,
         parametrization: Parametrization,
         *,
+        commit_height: int | None = None,
+        merge_equivalent_boundary_nodes: bool = False,
         demolition: bool = False,
         monolingual: bool = False,
     ):
-        if d < 2 or window_height < 2:
-            raise ValueError('The Stim backend requires distance and window height of at least 2.')
+        if d < 2:
+            raise ValueError('The Stim backend requires distance of at least 2.')
+        if window_height < 1:
+            raise ValueError('The Stim backend requires a positive window height.')
+        if commit_height is not None and not 1 <= commit_height <= window_height:
+            raise ValueError('The Stim backend requires 1 <= commit_height <= window height.')
         self._distance = d
         self._parametrization = parametrization
         self._demolition = demolition
-        self._clean_circuit = _build_memory_circuit(d, demolition=demolition, monolingual=monolingual)
+        self._batch_height = window_height if commit_height is None else None
+        self._merge_equivalent_boundary_nodes = merge_equivalent_boundary_nodes
+        rounds = window_height - 1 if commit_height is None else _ROUNDS
+        self._clean_circuit = _build_memory_circuit(d, rounds=rounds, demolition=demolition, monolingual=monolingual)
         probe_probabilities = self._dem_probabilities(_PROBE_NOISE_LEVEL)
-        self.commit_edges = tuple(sorted(probe_probabilities))
-        window_layers = tuple(
-            tuple(_shift_edge(edge, t) for edge in self.commit_edges) for t in range(window_height)
-        )
-        self.window_edges = tuple(chain.from_iterable(window_layers))
-        self._fresh_edges = window_layers[-1]
+        self._base_edges = tuple(sorted(probe_probabilities))
+        if commit_height is None:
+            self.window_edges = self._fresh_edges = self._base_edges
+        else:
+            self.window_edges = tuple(_shift_edge(edge, t) for t in range(window_height) for edge in self._base_edges)
+            region_size = commit_height * len(self._base_edges)
+            self.commit_edges = self.window_edges[:region_size]
+            self._fresh_edges = self.window_edges[-region_size:]
         self._probability_cache = {_PROBE_NOISE_LEVEL: probe_probabilities}
         self._weight_cache: dict[float | None, dict[Edge, tuple[float, float]]] = {}
 
@@ -258,7 +305,13 @@ class StimCircuitLevel(Noise):
         noisy_circuit = _noisy_memory_circuit(
             self._clean_circuit, self._parametrization, noise_level, demolition=self._demolition,
         )
-        return _steady_edge_probabilities(noisy_circuit.detector_error_model(), self._distance)
+        dem = noisy_circuit.detector_error_model()
+        if self._batch_height is None:
+            return _steady_edge_probabilities(dem, self._distance)
+        return _memory_edge_probabilities(
+            dem, self._distance, self._batch_height,
+            merge_equivalent_boundary_nodes=self._merge_equivalent_boundary_nodes,
+        )
 
     def _edge_probabilities(self, noise_level: float) -> dict[Edge, float]:
         if not 0 <= noise_level <= 1:
@@ -275,7 +328,7 @@ class StimCircuitLevel(Noise):
             return set()
         probabilities = self._edge_probabilities(noise_level)
         return {
-            fresh for fresh, base in zip(self._fresh_edges, self.commit_edges, strict=True)
+            fresh for fresh, base in zip(self._fresh_edges, cycle(self._base_edges))
             if random.random() < probabilities.get(base, 0.0)
         }
 
@@ -286,7 +339,7 @@ class StimCircuitLevel(Noise):
             else:
                 probabilities = self._edge_probabilities(noise_level)
                 sheet_weights = []
-                for base in self.commit_edges:
+                for base in self._base_edges:
                     p = probabilities.get(base, 0.0)
                     weight = inf if p == 0 else -inf if p == 1 else self.log_odds_of_no_flip(p)
                     sheet_weights.append((p, weight))
@@ -296,14 +349,14 @@ class StimCircuitLevel(Noise):
 
     @property
     def ALL_WEIGHTS(self) -> Iterable[int]:
-        raise NotImplementedError('Subset sampling is unavailable for the Stim Frugal backend.')
+        raise NotImplementedError("Subset sampling requires circuit_level_backend='legacy'.")
 
     @property
     def ALL_WEIGHTS_INDEX(self):
-        raise NotImplementedError('Subset sampling is unavailable for the Stim Frugal backend.')
+        raise NotImplementedError("Subset sampling requires circuit_level_backend='legacy'.")
 
     def force_error(self, weight: int | tuple[int, ...]) -> set[Edge]:
-        raise NotImplementedError('Subset sampling is unavailable for the Stim Frugal backend.')
+        raise NotImplementedError("Subset sampling requires circuit_level_backend='legacy'.")
 
     def subset_probability(self, weights, noise_level: float) -> Iterable[float]:
-        raise NotImplementedError('Subset sampling is unavailable for the Stim Frugal backend.')
+        raise NotImplementedError("Subset sampling requires circuit_level_backend='legacy'.")

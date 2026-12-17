@@ -5,7 +5,7 @@ import pytest
 import stim
 
 from localuf import Surface, sim
-from localuf.decoders import Snowflake
+from localuf.decoders import Actis, Macar, MWPM, Snowflake, UF
 from localuf.noise import CircuitLevel
 from localuf.noise import _stim
 
@@ -24,7 +24,8 @@ def circuit_options(request):
     return dict(demolition=demolition, monolingual=monolingual)
 
 
-def test_lightstim_is_required_only_for_stim_backend(monkeypatch):
+@pytest.mark.parametrize('scheme', ['batch', 'global batch', 'forward', 'frugal'])
+def test_lightstim_is_required_only_for_stim_backend(monkeypatch, scheme):
     import_module = builtins.__import__
 
     def without_lightstim(name, *args, **kwargs):
@@ -34,13 +35,29 @@ def test_lightstim_is_required_only_for_stim_backend(monkeypatch):
 
     monkeypatch.setattr(builtins, '__import__', without_lightstim)
     with pytest.raises(ImportError, match='requires LightStim'):
-        Surface(3, 'circuit-level', scheme='frugal')
+        Surface(3, 'circuit-level', scheme=scheme)
     legacy = Surface(
-        3, 'circuit-level', scheme='frugal', circuit_level_backend='legacy', demolition=True, monolingual=True,
+        3, 'circuit-level', scheme=scheme, circuit_level_backend='legacy', demolition=True, monolingual=True,
     )
     assert isinstance(legacy.NOISE, CircuitLevel)
-    assert Snowflake(legacy).CODE is legacy
-    assert isinstance(Surface(3, 'circuit-level').NOISE, CircuitLevel)
+
+
+def test_global_batch_uses_finite_z_memory(lightstim, monkeypatch):
+    d, n, p = 3, 2, 0.002
+    height = d * n
+    code = Surface(d, 'circuit-level', scheme='global batch', window_height=height)
+    batch = Surface(d, 'circuit-level', window_height=height)
+    assert isinstance(code.NOISE, _stim.StimCircuitLevel)
+    assert code.EDGES == batch.EDGES
+    assert code.NOISE.get_edge_weights(p) == batch.NOISE.get_edge_weights(p)
+
+    crossings = {
+        ((0, j, t), (0, j+1, t)) for t in (0, height-1) for j in range(-1, d-1)
+    }
+    assert crossings <= set(code.EDGES)
+    assert code.SCHEME.get_logical_error(crossings) == 2
+    monkeypatch.setattr(_stim.random, 'random', random.Random(5).random)
+    assert code.SCHEME.run(UF(code), p, n)[1] == n
 
 
 def test_legacy_west_boundary_retains_published_probability():
@@ -230,6 +247,80 @@ def test_frugal_runs_with_stim(lightstim, monkeypatch, schedule, circuit_options
     assert slenderness == 7
     assert any(code.SCHEME.step_counts)
     assert not decoder.syndrome
+
+
+@pytest.mark.parametrize(('d', 'height'), [(2, 1), (3, 2), (3, 5)])
+@pytest.mark.parametrize('merge_boundaries', [False, True])
+def test_batch_uses_finite_z_memory(lightstim, monkeypatch, d, height, merge_boundaries):
+    options = dict(window_height=height, merge_equivalent_boundary_nodes=merge_boundaries)
+    code = Surface(d, 'circuit-level', **options)
+    legacy = Surface(d, 'circuit-level', circuit_level_backend='legacy', **options)
+    assert isinstance(code.NOISE, _stim.StimCircuitLevel)
+    assert set(code.EDGES) == set(legacy.EDGES)
+    assert set(code.BOUNDARY_NODES) == set(legacy.BOUNDARY_NODES)
+    assert code.DETECTOR_COUNT == d * (d - 1) * height
+
+    clean = code.NOISE._clean_circuit
+    assert sum(inst.name == 'CX' for inst in clean) == 4 * (height - 1)
+    assert clean.num_measurements == 2*d*(d-1)*(height-1) + code.DATA_QUBIT_COUNT
+    assert clean.num_detectors == code.DETECTOR_COUNT
+    assert clean.num_observables == 1
+    assert not clean.compile_detector_sampler().sample(4, append_observables=True).any()
+
+    p = 0.002
+    weights = code.NOISE.get_edge_weights(p)
+    assert weights.keys() == set(code.EDGES)
+    if height == 1:
+        assert [probability for probability, _ in weights.values()] == pytest.approx([8/15*p] * code.N_EDGES)
+    else:
+        # The last destructive readout has a different error rate from a bulk round.
+        last_edge = ((1, 0, height-1), (1, 1, height-1))
+        mid_edge = ((1, 0, height-2), (1, 1, height-2))
+        assert weights[last_edge][0] != pytest.approx(weights[mid_edge][0])
+    monkeypatch.setattr(_stim.random, 'random', lambda: 0)
+    assert code.make_error(p) == set(code.EDGES)
+
+
+@pytest.mark.parametrize(('commit_height', 'buffer_height'), [(1, 0), (2, 1), (2, 5)])
+def test_forward_uses_steady_state_layers(lightstim, monkeypatch, commit_height, buffer_height):
+    options = dict(scheme='forward', commit_height=commit_height, buffer_height=buffer_height)
+    code = Surface(3, 'circuit-level', **options)
+    legacy = Surface(3, 'circuit-level', circuit_level_backend='legacy', **options)
+    frugal = Surface(3, 'circuit-level', scheme='frugal')
+    assert isinstance(code.NOISE, _stim.StimCircuitLevel)
+    assert set(code.EDGES) == set(legacy.EDGES)
+    assert set(code.SCHEME._COMMIT_EDGES) == set(legacy.SCHEME._COMMIT_EDGES)
+
+    p = 0.002
+    weights = code.NOISE.get_edge_weights(p)
+    steady_weights = frugal.NOISE.get_edge_weights(p)
+    for edge, weight in weights.items():
+        base_edge = code.raise_edge(edge, -min(u[-1] for u in edge))
+        assert weight == steady_weights[base_edge]
+
+    monkeypatch.setattr(_stim.random, 'random', lambda: 0)
+    fresh = {edge for edge in code.EDGES if min(u[-1] for u in edge) >= buffer_height}
+    assert code.make_error(p) == fresh
+    assert code.make_error(p, exclude_future_boundary=True) == {
+        edge for edge in fresh if all(u[-1] < code.SCHEME.WINDOW_HEIGHT for u in edge)
+    }
+
+
+@pytest.mark.parametrize(('scheme', 'decoder_class'), [('batch', Actis), ('batch', MWPM), ('forward', Macar), ('forward', MWPM)])
+def test_batch_and_forward_decode_with_stim(lightstim, monkeypatch, scheme, decoder_class):
+    monkeypatch.setattr(_stim.random, 'random', random.Random(5).random)
+    code = Surface(3, 'circuit-level', scheme=scheme, demolition=True, monolingual=True)
+    decoder = decoder_class(code)
+    p = 0.015
+    if isinstance(decoder, MWPM):
+        decoder.set_noise_level(p)
+    _, slenderness = code.SCHEME.run(decoder, p, 2)
+    assert slenderness == (2 if scheme == 'batch' else 4)
+
+
+def test_batch_subset_sampling_requires_legacy(lightstim):
+    with pytest.raises(NotImplementedError, match="requires circuit_level_backend='legacy'"):
+        sim.accuracy.subset_sample([3], 0.001, 1, Surface, UF, 'circuit-level')
 
 
 @pytest.mark.parametrize('backend', ['legacy', 'stim'])

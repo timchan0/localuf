@@ -14,7 +14,7 @@ from localuf import Repetition, Surface
     ),
 ), ids=lambda x: f"d{x[0]} {x[1]}")
 def _sf(request):
-    return localuf.Surface(*request.param)
+    return localuf.Surface(*request.param, circuit_level_backend='legacy')
 
 @pytest.fixture
 def sf3F():
@@ -102,7 +102,7 @@ def rp_forward(request):
 )
 def _sfCL(request):
     d, h = request.param
-    return Surface(d=d, noise='circuit-level', window_height=h)
+    return Surface(d=d, noise='circuit-level', window_height=h, circuit_level_backend='legacy')
 
 
 @pytest.fixture(
@@ -115,6 +115,7 @@ def _sfCL_OL(request):
         d=request.param,
         noise='circuit-level',
         scheme='forward',
+        circuit_level_backend='legacy',
     )
 
 @pytest.fixture
