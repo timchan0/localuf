@@ -13,7 +13,7 @@ so it can be installed by running `pip install localuf`.
 
 ### Snowflake with circuit-level noise
 
-For the five-step unrotated surface code with the Frugal scheme, localuf
+For the unrotated surface code with the Frugal scheme, localuf
 derives the decoding window and edge probabilities from a Stim detector error
 model. Install the pinned LightStim source to use this backend.
 
@@ -29,14 +29,19 @@ code = Surface(3, 'circuit-level', scheme='frugal')
 failures, slenderness = code.SCHEME.run(Snowflake(code), noise_level=0.001, n=10)
 ```
 
-The model uses only Z detectors, with four CNOT layers and a fused
-measurement/reset step per steady-state round. The reset is ideal and the
-measurement uses the selected noise parametrization. Frugal samples edges
-from the interior of the detector error model and retains its usual warm-up,
-final cycle, and cleanup. Use `circuit_level_backend='legacy'` on `Surface`
-or on the Monte Carlo, Frugal runtime, and Frugal latency helpers to reproduce
-the previous model without installing LightStim. Demolition, monolingual
-operation, and unmerged boundary edges use the legacy backend by default.
+The model uses only Z detectors. By default, each steady-state round has four
+CNOT layers and a fused measurement/reset step with an ideal reset.
+`demolition=True` separates ancilla measurement and reset into two steps and
+gives each an independent error at the parametrization's measurement rate.
+`monolingual=True` uses Z-basis measurement and reset for every ancilla and
+adds two Hadamard layers on the X ancillas. Demolition alone gives six steps
+per round, monolingual operation alone gives seven, and both together give eight.
+
+Frugal samples edges from the interior of the detector error model and retains
+its usual warm-up, final cycle, and cleanup. Use `circuit_level_backend='legacy'`
+on `Surface` or on the Monte Carlo, Frugal runtime, and Frugal latency helpers
+to reproduce the previous model without installing LightStim. Unmerged boundary
+edges require the legacy backend.
 
 The legacy backend preserves a known overcount in the published model.
 At a non-corner west boundary, the fourth CNOT is absent and the data qubit

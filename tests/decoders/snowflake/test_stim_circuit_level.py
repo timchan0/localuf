@@ -15,6 +15,15 @@ def lightstim():
     pytest.importorskip('lightstim')
 
 
+@pytest.fixture(
+    params=[(False, False), (True, False), (False, True), (True, True)],
+    ids=['native', 'demolition', 'monolingual', 'demolition-monolingual'],
+)
+def circuit_options(request):
+    demolition, monolingual = request.param
+    return dict(demolition=demolition, monolingual=monolingual)
+
+
 def test_lightstim_is_required_only_for_stim_backend(monkeypatch):
     import_module = builtins.__import__
 
@@ -26,7 +35,9 @@ def test_lightstim_is_required_only_for_stim_backend(monkeypatch):
     monkeypatch.setattr(builtins, '__import__', without_lightstim)
     with pytest.raises(ImportError, match='requires LightStim'):
         Surface(3, 'circuit-level', scheme='frugal')
-    legacy = Surface(3, 'circuit-level', scheme='frugal', circuit_level_backend='legacy')
+    legacy = Surface(
+        3, 'circuit-level', scheme='frugal', circuit_level_backend='legacy', demolition=True, monolingual=True,
+    )
     assert isinstance(legacy.NOISE, CircuitLevel)
     assert Snowflake(legacy).CODE is legacy
     assert isinstance(Surface(3, 'circuit-level').NOISE, CircuitLevel)
@@ -39,14 +50,12 @@ def test_legacy_west_boundary_retains_published_probability():
     assert probability == pytest.approx(0.0031910508015495034)
 
 
-@pytest.mark.parametrize('legacy_option', [
-    {'demolition': True}, {'monolingual': True}, {'_merge_redundant_edges': False},
-])
-def test_legacy_options_select_legacy_backend(legacy_option):
-    code = Surface(3, 'circuit-level', scheme='frugal', **legacy_option)
+def test_unmerged_boundary_edges_require_legacy():
+    options = dict(scheme='frugal', _merge_redundant_edges=False)
+    code = Surface(3, 'circuit-level', **options)
     assert isinstance(code.NOISE, CircuitLevel)
     with pytest.raises(ValueError, match='require the legacy backend'):
-        Surface(3, 'circuit-level', scheme='frugal', circuit_level_backend='stim', **legacy_option)
+        Surface(3, 'circuit-level', circuit_level_backend='stim', **options)
 
 
 @pytest.mark.parametrize(('distance', 'heights', 'message'), [
@@ -59,24 +68,42 @@ def test_stim_window_validation(distance, heights, message):
         Surface(distance, 'circuit-level', scheme='frugal', **heights)
 
 
-def test_five_step_z_memory(lightstim, monkeypatch):
+def test_z_memory_schedule(lightstim, monkeypatch, circuit_options):
+    reference = _stim._build_memory_circuit(3)
     finish = _stim._finish_memory_circuit
     annotated = []
 
-    def capture(circuit, final_coords):
+    def capture(circuit, final_coords, **options):
         annotated.append(circuit.flattened())
-        return finish(circuit, final_coords)
+        return finish(circuit, final_coords, **options)
 
     monkeypatch.setattr(_stim, '_finish_memory_circuit', capture)
-    clean = _stim._build_memory_circuit(3)
+    clean = _stim._build_memory_circuit(3, **circuit_options)
     moments = [[]]
     for instruction in clean:
         if instruction.name == 'TICK':
             moments.append([])
         elif instruction.name not in ('DETECTOR', 'QUBIT_COORDS', 'OBSERVABLE_INCLUDE'):
             moments[-1].append(instruction.name)
-    one_round = [['CX']] * 4 + [['MRX', 'MR']]
-    assert moments == [['R'], ['RX', 'R']] + one_round * 4 + [['CX']] * 4 + [['MX', 'M'], ['M']]
+    demolition = circuit_options['demolition']
+    monolingual = circuit_options['monolingual']
+    reset, readout, fused = (['R'], ['M'], ['MR']) if monolingual else (['RX', 'R'], ['MX', 'M'], ['MRX', 'MR'])
+    cnot_layers = [['CX']] * 4
+    ancilla_body = [['H']] + cnot_layers + [['H']] if monolingual else cnot_layers
+    steady_round = ancilla_body + ([readout, reset] if demolition else [fused])
+    assert moments == [['R'], reset] + steady_round * 4 + ancilla_body + [readout, ['M']]
+
+    def gate_targets(circuit, names):
+        return [
+            target for instruction in circuit if instruction.name in names
+            for target in instruction.targets_copy()
+        ]
+
+    assert gate_targets(clean, {'M', 'MX', 'MR', 'MRX'}) == gate_targets(reference, {'M', 'MX', 'MR', 'MRX'})
+    assert gate_targets(clean, {'CX'}) == gate_targets(reference, {'CX'})
+    if monolingual:
+        x_ancillas = next(instruction.targets_copy() for instruction in reference if instruction.name == 'RX')
+        assert gate_targets(clean, {'H'}) == x_ancillas * 10
 
     def record_targets(circuit):
         return [
@@ -85,7 +112,7 @@ def test_five_step_z_memory(lightstim, monkeypatch):
         ]
 
     assert clean.num_measurements == annotated[0].num_measurements
-    assert record_targets(clean) == record_targets(annotated[0])
+    assert record_targets(clean) == record_targets(annotated[0]) == record_targets(reference)
     assert clean.num_detectors == 36
     assert clean.num_observables == 1
     assert set(map(tuple, clean.get_detector_coordinates().values())) == {
@@ -96,8 +123,8 @@ def test_five_step_z_memory(lightstim, monkeypatch):
 
 @pytest.mark.parametrize('d', range(2, 6))
 @pytest.mark.parametrize('buffer_height', [1, 4])
-def test_stim_window_topology(lightstim, d, buffer_height):
-    kwargs = dict(scheme='frugal', buffer_height=buffer_height)
+def test_stim_window_topology(lightstim, d, buffer_height, circuit_options):
+    kwargs = dict(scheme='frugal', buffer_height=buffer_height, **circuit_options)
     code = Surface(d, 'circuit-level', **kwargs)
     legacy = Surface(d, 'circuit-level', circuit_level_backend='legacy', **kwargs)
     assert isinstance(code.NOISE, _stim.StimCircuitLevel)
@@ -110,16 +137,32 @@ def test_stim_window_topology(lightstim, d, buffer_height):
 @pytest.mark.parametrize(('parametrization', 'idle', 'readout'), [
     ('standard', 1, 1), ('balanced', 0.8, 8/15), ('ion trap', 0.001, 0.01),
 ])
-def test_stim_weights_and_fresh_edges(lightstim, monkeypatch, parametrization, idle, readout):
+def test_stim_weights_and_fresh_edges(lightstim, monkeypatch, parametrization, idle, readout, circuit_options):
     p = 0.002
-    code = Surface(3, 'circuit-level', scheme='frugal', parametrization=parametrization)
+    code = Surface(3, 'circuit-level', scheme='frugal', parametrization=parametrization, **circuit_options)
     noise = code.NOISE
-    noisy = _stim._noisy_memory_circuit(noise._clean_circuit, parametrization, p)
+    demolition = circuit_options['demolition']
+    noisy = _stim._noisy_memory_circuit(noise._clean_circuit, parametrization, p, demolition=demolition)
     probabilities = _stim._steady_edge_probabilities(noisy.detector_error_model(), code.D)
-    expected_rates = {'DEPOLARIZE1': idle*p, 'DEPOLARIZE2': p, 'X_ERROR': readout*p, 'Z_ERROR': readout*p}
+    expected_rates = {'DEPOLARIZE1': idle*p, 'DEPOLARIZE2': p, 'X_ERROR': readout*p}
+    if not circuit_options['monolingual']:
+        expected_rates['Z_ERROR'] = readout*p
     for name, probability in expected_rates.items():
         rates = [inst.gate_args_copy()[0] for inst in noisy if inst.name == name]
         assert rates and rates == pytest.approx([probability] * len(rates))
+
+    reset_errors = {'R': 'X_ERROR', 'RX': 'Z_ERROR', 'MR': 'X_ERROR', 'MRX': 'Z_ERROR'}
+    for gate, following in zip(noisy, noisy[1:]):
+        if gate.name == 'H':
+            assert following.name == 'DEPOLARIZE1'
+            # LightStim combines the Hadamard and idle channels from the same moment.
+            assert sorted(target.value for target in following.targets_copy()) == list(range(noisy.num_qubits))
+        if gate.name in reset_errors:
+            if demolition and gate.tag != 'noiseless':
+                assert following.name == reset_errors[gate.name]
+                assert following.targets_copy() == gate.targets_copy()
+            else:
+                assert following.name != reset_errors[gate.name]
     assert len(noisy.shortest_graphlike_error()) == code.D
 
     weights = noise.get_edge_weights(p)
@@ -137,6 +180,27 @@ def test_stim_weights_and_fresh_edges(lightstim, monkeypatch, parametrization, i
         edge for edge in fresh if all(node[-1] < h for node in edge)
     }
     assert code.make_error(0) == set()
+
+
+def test_circuit_options_add_expected_edge_faults(lightstim, circuit_options):
+    p = 0.002
+    idle_flip = 8/15 * p
+    reset_flip = 8/15 * p
+    reference = Surface(3, 'circuit-level', scheme='frugal').NOISE.get_edge_weights(p)
+    weights = Surface(3, 'circuit-level', scheme='frugal', **circuit_options).NOISE.get_edge_weights(p)
+
+    horizontal = ((1, 0, 0), (1, 1, 0))
+    vertical = ((1, 0, 0), (1, 0, 1))
+    demolition = circuit_options['demolition']
+    hadamard_layers = 2 * circuit_options['monolingual']
+    expected_horizontal = (
+        1 - (1 - 2*reference[horizontal][0]) * (1 - 2*idle_flip)**(demolition + hadamard_layers)
+    ) / 2
+    expected_vertical = (
+        1 - (1 - 2*reference[vertical][0]) * (1 - 2*idle_flip)**hadamard_layers * (1 - 2*reset_flip)**demolition
+    ) / 2
+    assert weights[horizontal][0] == pytest.approx(expected_horizontal)
+    assert weights[vertical][0] == pytest.approx(expected_vertical)
 
 
 def test_distance_two_boundary_mechanisms_combine_by_parity():
@@ -157,9 +221,9 @@ def test_distance_two_boundary_mechanisms_combine_by_parity():
 
 
 @pytest.mark.parametrize('schedule', ['1:1', '2:1'])
-def test_frugal_runs_with_stim(lightstim, monkeypatch, schedule):
+def test_frugal_runs_with_stim(lightstim, monkeypatch, schedule, circuit_options):
     monkeypatch.setattr(_stim.random, 'random', random.Random(5).random)
-    code = Surface(3, 'circuit-level', scheme='frugal')
+    code = Surface(3, 'circuit-level', scheme='frugal', circuit_level_backend='stim', **circuit_options)
     decoder = Snowflake(code, schedule=schedule)
     assert code.SCHEME.run(decoder, 0, 1) == (0, 3)
     _, slenderness = code.SCHEME.run(decoder, 0.02, 5)
@@ -183,6 +247,7 @@ def test_simulation_helpers_select_backend(backend, request):
     assert sim.runtime.frugal(*args, **options).loc[0, (3, 0)] == 0
     assert sim.latency.frugal(*args, **options).loc[0, (3, 0)] == 0
     result = sim.accuracy.monte_carlo(
-        {3: [(0, 1)]}, RequestedBackendSurface, Snowflake, 'circuit-level', scheme='frugal', **options,
+        {3: [(0, 1)]}, RequestedBackendSurface, Snowflake, 'circuit-level',
+        scheme='frugal', demolition=True, monolingual=True, **options,
     )
     assert tuple(result[3, 0]) == (0, 3)

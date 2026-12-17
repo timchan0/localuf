@@ -20,7 +20,7 @@ _MEASURE_RESETS = {'M': ('R', 'MR'), 'MX': ('RX', 'MRX')}
 _EDGE_OFFSETS = {(1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, -1), (0, 1, 1), (1, 1, 1)}
 
 
-def _build_memory_circuit(d: int) -> stim.Circuit:
+def _build_memory_circuit(d: int, *, demolition: bool = False, monolingual: bool = False) -> stim.Circuit:
     """Build a clean Z-memory experiment with graph coordinates on all detectors."""
     try:
         from lightstim.ir.builder import CircuitBuilder
@@ -41,10 +41,16 @@ def _build_memory_circuit(d: int) -> stim.Circuit:
     z_stabilizers = system.active_stabilizers_z
     x_ancillas = sorted(system.active_syndrome_indices_x)
     z_ancillas = sorted(system.active_syndrome_indices_z)
+    ancillas = x_ancillas + z_ancillas  # Preserve the X-then-Z measurement record order.
 
     extraction = stim.Circuit()
-    extraction.append('RX', x_ancillas)
-    extraction.append('R', z_ancillas)
+    if monolingual:
+        extraction.append('R', ancillas)
+        extraction.append('TICK')
+        extraction.append('H', x_ancillas)
+    else:
+        extraction.append('RX', x_ancillas)
+        extraction.append('R', z_ancillas)
     extraction.append('TICK')
     for dx, dy in _CNOT_OFFSETS:
         targets = []
@@ -57,26 +63,37 @@ def _build_memory_circuit(d: int) -> stim.Circuit:
                     targets.extend((ancilla, data) if ancilla_is_control else (data, ancilla))
         extraction.append('CX', targets)
         extraction.append('TICK')
-    extraction.append('MX', x_ancillas)
-    extraction.append('M', z_ancillas)
+    if monolingual:
+        extraction.append('H', x_ancillas)
+        extraction.append('TICK')
+        extraction.append('M', ancillas)
+    else:
+        extraction.append('MX', x_ancillas)
+        extraction.append('M', z_ancillas)
 
     tracker = SyndromeTracker(system.num_qubits, expected_num_logicals=system.num_logicals)
     builder = CircuitBuilder(tracker, system)
     data_bases = dict.fromkeys(sorted(system.data_indices), 'Z')
     builder.write_coordinates()
-    builder.initialize(data_bases, n=system.num_qubits)
+    # In demolition mode the noise injector adds faults to the ancilla resets.
+    builder.initialize(data_bases, n=system.num_qubits, noiseless=demolition)
     builder.circuit.append('TICK')
     builder.apply_syndrome_extraction(extraction, rounds=_ROUNDS, z_only=True)
     builder.apply_data_readout(data_bases, z_only=True)
     coords = [stabilizer['syn_coord'] for stabilizer in z_stabilizers]
-    return _finish_memory_circuit(builder.to_stim_circuit(), coords)
+    return _finish_memory_circuit(
+        builder.to_stim_circuit(), coords, demolition=demolition, monolingual=monolingual,
+    )
 
 
 def _finish_memory_circuit(
     circuit: stim.Circuit,
     final_coords: Iterable[tuple[int, int]],
+    *,
+    demolition: bool,
+    monolingual: bool,
 ) -> stim.Circuit:
-    """Fuse matching readout and reset moments without changing record indices."""
+    """Assign final detector coordinates and fuse non-demolition readout and reset moments."""
     moments: list[list[stim.CircuitInstruction]] = [[]]
     for instruction in circuit.flattened():
         if instruction.name == 'TICK':
@@ -84,20 +101,22 @@ def _finish_memory_circuit(
         else:
             moments[-1].append(instruction)
 
-    fused = 0
-    for readout, following in zip(moments, moments[1:]):
-        for k, instruction in enumerate(readout):
-            if instruction.name not in _MEASURE_RESETS:
-                continue
-            reset_name, fused_name = _MEASURE_RESETS[instruction.name]
-            targets = instruction.targets_copy()
-            reset = next((gate for gate in following if gate.name == reset_name), None)
-            if reset is not None and reset.targets_copy() == targets:
-                readout[k] = stim.CircuitInstruction(fused_name, targets)
-                following.remove(reset)
-                fused += 1
-    if fused != 2 * (_ROUNDS - 1):
-        raise ValueError('Unexpected LightStim readout/reset layout in the surface-code circuit.')
+    if not demolition:
+        fused = 0
+        for readout, following in zip(moments, moments[1:]):
+            for k, instruction in enumerate(readout):
+                if instruction.name not in _MEASURE_RESETS:
+                    continue
+                reset_name, fused_name = _MEASURE_RESETS[instruction.name]
+                targets = instruction.targets_copy()
+                reset = next((gate for gate in following if gate.name == reset_name), None)
+                if reset is not None and reset.targets_copy() == targets:
+                    readout[k] = stim.CircuitInstruction(fused_name, targets)
+                    following.remove(reset)
+                    fused += 1
+        readouts_per_round = 1 if monolingual else 2
+        if fused != readouts_per_round * (_ROUNDS - 1):
+            raise ValueError('Unexpected LightStim readout/reset layout in the surface-code circuit.')
 
     result = stim.Circuit()
     coords = iter(final_coords)
@@ -121,17 +140,22 @@ def _noisy_memory_circuit(
     clean: stim.Circuit,
     parametrization: Parametrization,
     noise_level: float,
+    *,
+    demolition: bool = False,
 ) -> stim.Circuit:
     """Apply the same physical rates as the legacy parametrization."""
     from lightstim.noise.config import NoiseConfig
     from lightstim.noise.injector import NoiseInjector
 
     _, _, idle_flip, readout_flip = CircuitLevel._ALL_COEFFICIENTS[parametrization]
+    p_1q = 1.5 * idle_flip * noise_level  # Two of the three Pauli errors flip a given basis.
+    p_meas = readout_flip * noise_level
     config = NoiseConfig(
+        p_1q=p_1q,
         p_2q=noise_level,
-        p_idle=1.5 * idle_flip * noise_level,  # Two of the three idle Paulis flip a given basis.
-        p_meas=readout_flip * noise_level,
-        p_reset=0.0,
+        p_idle=p_1q,
+        p_meas=p_meas,
+        p_reset=p_meas if demolition else 0.0,
     )
     injector = NoiseInjector.from_circuit_level_with_idling(config, list(range(clean.num_qubits)))
     return injector.inject_noise(clean)
@@ -202,12 +226,21 @@ def _steady_edge_probabilities(dem: stim.DetectorErrorModel, d: int) -> dict[Edg
 class StimCircuitLevel(Noise):
     """Sample graphlike Stim error mechanisms in the fresh region of a Frugal window."""
 
-    def __init__(self, d: int, window_height: int, parametrization: Parametrization):
+    def __init__(
+        self,
+        d: int,
+        window_height: int,
+        parametrization: Parametrization,
+        *,
+        demolition: bool = False,
+        monolingual: bool = False,
+    ):
         if d < 2 or window_height < 2:
             raise ValueError('The Stim backend requires distance and window height of at least 2.')
         self._distance = d
         self._parametrization = parametrization
-        self._clean_circuit = _build_memory_circuit(d)
+        self._demolition = demolition
+        self._clean_circuit = _build_memory_circuit(d, demolition=demolition, monolingual=monolingual)
         probe_probabilities = self._dem_probabilities(_PROBE_NOISE_LEVEL)
         self.commit_edges = tuple(sorted(probe_probabilities))
         window_layers = tuple(
@@ -222,7 +255,9 @@ class StimCircuitLevel(Noise):
         return 'circuit-level'
 
     def _dem_probabilities(self, noise_level: float) -> dict[Edge, float]:
-        noisy_circuit = _noisy_memory_circuit(self._clean_circuit, self._parametrization, noise_level)
+        noisy_circuit = _noisy_memory_circuit(
+            self._clean_circuit, self._parametrization, noise_level, demolition=self._demolition,
+        )
         return _steady_edge_probabilities(noisy_circuit.detector_error_model(), self._distance)
 
     def _edge_probabilities(self, noise_level: float) -> dict[Edge, float]:

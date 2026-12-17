@@ -70,7 +70,8 @@ class Code(abc.ABC):
         :param _merge_redundant_edges: whether to merge redundant boundary edges.
             Affects only circuit-level noise.
         :param circuit_level_backend: source of the circuit-level graph and edge probabilities.
-            Defaults to ``'stim'`` for the five-step unrotated surface code with the frugal scheme.
+            Defaults to ``'stim'`` for the unrotated surface code with the frugal scheme
+            and merged redundant boundary edges.
             Other circuit-level configurations use ``'legacy'`` by default.
         """
         self._D = d
@@ -79,14 +80,13 @@ class Code(abc.ABC):
         stim_configuration = (
             self._SUPPORTS_STIM_CIRCUIT_LEVEL and noise == 'circuit-level' and scheme == 'frugal'
         )
-        legacy_options = demolition or monolingual or not _merge_redundant_edges
         if circuit_level_backend not in (None, 'stim', 'legacy'):
             raise ValueError(f'Unknown circuit-level backend {circuit_level_backend!r}.')
         if circuit_level_backend == 'stim' and not stim_configuration:
             raise ValueError("The Stim backend requires Surface with circuit-level noise and scheme='frugal'.")
-        if circuit_level_backend == 'stim' and legacy_options:
-            raise ValueError('Demolition, monolingual operation and unmerged boundary edges require the legacy backend.')
-        use_stim = stim_configuration and not legacy_options and circuit_level_backend != 'legacy'
+        if circuit_level_backend == 'stim' and not _merge_redundant_edges:
+            raise ValueError('Unmerged boundary edges require the legacy backend.')
+        use_stim = stim_configuration and _merge_redundant_edges and circuit_level_backend != 'legacy'
 
         # INNER INIT START
         if 'batch' in scheme:
@@ -150,7 +150,9 @@ class Code(abc.ABC):
 
                 if commit_height != 1:
                     raise ValueError('The Stim backend requires commit_height=1.')
-                stim_noise = StimCircuitLevel(d, h, parametrization)
+                stim_noise = StimCircuitLevel(
+                    d, h, parametrization, demolition=demolition, monolingual=monolingual,
+                )
                 self._EDGES = stim_noise.window_edges
                 self._N_EDGES = len(self._EDGES)
                 self._NOISE = stim_noise
