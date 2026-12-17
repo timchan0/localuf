@@ -17,7 +17,7 @@ import pandas as pd
 from pandas import DataFrame, MultiIndex
 
 from localuf.sim._height_calculator import get_heights
-from localuf.type_aliases import NoiseModel, DecodingScheme, Parametrization, FloatSequence, IntSequence
+from localuf.type_aliases import CircuitLevelBackend, NoiseModel, DecodingScheme, Parametrization, FloatSequence, IntSequence
 from localuf._base_classes import Code, Decoder
 from localuf.decoders import MWPM
 
@@ -34,6 +34,8 @@ def monte_carlo(
         demolition: bool = False,
         monolingual: bool = False,
         _merge_redundant_edges: bool = True,
+        *,
+        circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_decoder_class,
 ):
     """Make threshold data for any decoder.
@@ -67,12 +69,14 @@ def monte_carlo(
         Affects only circuit-level noise.
     :param _merge_redundant_edges: whether to merge redundant boundary edges.
         Affects only circuit-level noise.
+    :param circuit_level_backend: circuit-level backend passed to ``code_class`` when specified.
     :param kwargs_for_decoder_class: are for ``decoder_class``.
     
     :return df: A DataFrame where each column is a (distance, probability);
         rows 'm', 'n' indicate number of logical errors and samples, respectively.
     """
     dc: dict[tuple[int, float], tuple[int, int | float]] = {}
+    backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
     for d, list_ in sample_counts.items():
         window_height, commit_height, buffer_height = get_heights(
             d,
@@ -92,6 +96,7 @@ def monte_carlo(
             demolition=demolition,
             monolingual=monolingual,
             _merge_redundant_edges=_merge_redundant_edges,
+            **backend_options,
         )
         decoder = decoder_class(code, **kwargs_for_decoder_class)
         for noise_level, n in list_:

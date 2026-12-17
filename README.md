@@ -11,6 +11,40 @@ and [Macar/Actis](https://quantum-journal.org/papers/q-2023-11-14-1183/).
 localuf is available as a [PyPI package](https://pypi.org/project/localuf/)
 so it can be installed by running `pip install localuf`.
 
+### Snowflake with circuit-level noise
+
+For the five-step unrotated surface code with the Frugal scheme, localuf
+derives the decoding window and edge probabilities from a Stim detector error
+model. Install the pinned LightStim source to use this backend.
+
+```sh
+pip install 'lightstim @ git+https://github.com/QuTone/LightStim.git@c44e622c00e638474eb95d327d202b49d0a75d5f'
+```
+
+```python
+from localuf import Surface
+from localuf.decoders import Snowflake
+
+code = Surface(3, 'circuit-level', scheme='frugal')
+failures, slenderness = code.SCHEME.run(Snowflake(code), noise_level=0.001, n=10)
+```
+
+The model uses only Z detectors, with four CNOT layers and a fused
+measurement/reset step per steady-state round. The reset is ideal and the
+measurement uses the selected noise parametrization. Frugal samples edges
+from the interior of the detector error model and retains its usual warm-up,
+final cycle, and cleanup. Use `circuit_level_backend='legacy'` on `Surface`
+or on the Monte Carlo, Frugal runtime, and Frugal latency helpers to reproduce
+the previous model without installing LightStim. Demolition, monolingual
+operation, and unmerged boundary edges use the legacy backend by default.
+
+The legacy backend preserves a known overcount in the published model.
+At a non-corner west boundary, the fourth CNOT is absent and the data qubit
+idles in its place. The `E westmost` multiplicity already includes that idle.
+Merging the diagonal `EU edge` into `E westmost` counts the same idle again.
+The correct `EU edge` multiplicity for this case is `(3, 0, 0, 0)`.
+The legacy model retains `(3, 0, 1, 0)` to reproduce the published results.
+
 ## Tutorial
 See the [`demo_notebooks/intro.ipynb`](https://github.com/timchan0/localuf/blob/main/demo_notebooks/intro.ipynb)
 notebook.

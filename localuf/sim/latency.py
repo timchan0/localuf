@@ -4,7 +4,7 @@ from typing import Iterable, Literal, Type
 from pandas import DataFrame
 
 from localuf._schemes import Frugal
-from localuf.type_aliases import StreamingNoiseModel
+from localuf.type_aliases import CircuitLevelBackend, StreamingNoiseModel
 from localuf._base_classes import Code
 from localuf.sim._height_calculator import get_heights
 from localuf.decoders.snowflake import Snowflake
@@ -19,6 +19,8 @@ def frugal(
         time_only: Literal['all', 'merging', 'unrooting'] = 'merging',
         get_commit_height: Callable[[int], int] | None = None,
         get_buffer_height: Callable[[int], int] | None = None,
+        *,
+        circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_Snowflake,
 ):
     """Make latency data Snowflake.
@@ -37,6 +39,7 @@ def frugal(
         If ``None``, commit height is ``1``.
     :param get_buffer_height: a function with input ``d`` that outputs buffer height.
         If ``None``, buffer height is ``2*(d//2)``.
+    :param circuit_level_backend: circuit-level backend passed to ``code_class`` when specified.
     :param kwargs_for_Snowflake: passed to Snowflake
         e.g. ``merger`` decides whether Snowflake's nodes
         flood before syncing (fast) or vice versa (slow) in a merging step.
@@ -47,6 +50,7 @@ def frugal(
     """
     scheme = 'frugal'
     dc: dict[tuple[int, float], list[int]] = {}
+    backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
     for d in ds:
         _, commit_height, buffer_height = get_heights(
             d,
@@ -62,6 +66,7 @@ def frugal(
             window_height=None,
             commit_height=commit_height,
             buffer_height=buffer_height,
+            **backend_options,
         )
         frugal: Frugal = code.SCHEME # type: ignore
         decoder = Snowflake(code, **kwargs_for_Snowflake)

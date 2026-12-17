@@ -83,5 +83,5 @@ def syncing_flooding_objects(snowflake3: Snowflake) -> tuple[
 
 @pytest.fixture
 def surface3_CL_frugal():
-    """Distance-3 surface code, circuit-level noise, frugal scheme."""
-    return Surface(3, 'circuit-level', scheme='frugal')
+    """Distance-3 surface code with the legacy circuit-level graph and Frugal."""
+    return Surface(3, 'circuit-level', scheme='frugal', circuit_level_backend='legacy')

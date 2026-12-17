@@ -182,6 +182,10 @@ class CircuitLevel(Noise):
         'SD':              (2, 0, 0, 0),
         'EU west corners': (2, 0, 1, 0),
         'EU east corners': (2, 0, 2, 0),
+        # The non-corner west EU edges should use (3, 0, 0, 0). The fourth
+        # CNOT contributes to both E and EU in the bulk. At the west boundary
+        # it is replaced by one data-qubit idle, already counted in E westmost.
+        # Merging EU into E counts this idle twice. Retain the published count.
         'EU edge':         (3, 0, 1, 0),
         'EU centre':       (4, 0, 0, 0),
         'SEU':             (2, 0, 0, 0),

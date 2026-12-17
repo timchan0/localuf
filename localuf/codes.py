@@ -108,6 +108,7 @@ class Surface(Code):
 
     _LONG_AXIS = 1
     _CODE_DIMENSION = 2
+    _SUPPORTS_STIM_CIRCUIT_LEVEL = True
 
     @property
     def DATA_QUBIT_COUNT(self) -> int:

@@ -30,6 +30,8 @@ StreamingNoiseModel = Literal[
     'circuit-level',
 ]
 """Noise model."""
+CircuitLevelBackend = Literal['stim', 'legacy']
+"""Source of the circuit-level decoding graph and edge probabilities."""
 Parametrization = Literal[
     'standard',
     'balanced',
