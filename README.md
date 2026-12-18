@@ -65,6 +65,7 @@ Snowflake supports `method='full'`, `method='sheets'` (sheet early stopping), an
 `monte_carlo` as a decoder keyword. Both optimised methods support the 1:1 and
 2:1 schedules and require lazy unrooting. Snowflake defaults to `'sparse'`
 with lazy unrooting, at least two sheets, and no nodes below the floor.
+The sparse decoder stores edge growth and corrections in a circular buffer of sheets.
 Other configurations and diagnostic runs use the full window by default.
 
 The rotated layout uses the Stim backend.

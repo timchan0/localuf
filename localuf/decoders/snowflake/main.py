@@ -2,7 +2,7 @@ import abc
 from collections.abc import Callable, Collection, Iterable, Sequence
 from collections import defaultdict, Counter
 from functools import cache
-from typing import Literal
+from typing import Literal, cast
 
 try:
     from typing import override  # py>=3.12
@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover
 import networkx as nx
 
 from localuf import constants, Repetition, Surface
+from localuf.decoders.snowflake._edge_ring import CORRECTION_BIT, GROWTH_MASK, _EdgeRing
 from localuf.decoders.snowflake._sheets import _SheetWindow
 from localuf.decoders.snowflake._sparse import _SparseWindow
 from localuf.decoders.snowflake.constants import RESET, Stage
@@ -97,11 +98,12 @@ class Snowflake(BaseUF):
             the purely timelike (i.e. 'up') edges in ``self._LOWEST_EDGES``.
         :param method: ``'full'`` sweeps the whole window, ``'sheets'`` uses
             top-down sweeps with early stopping, and ``'sparse'`` tracks touched
-            nodes and edges. The latter two require lazy unrooting and
-            support both growth schedules. The default selects ``'sparse'``
-            with lazy unrooting, at least two sheets, and no nodes below
-            the floor. Other configurations and diagnostic runs use the full
-            window. After diagnostics, reset to resume sparse or sheet decoding.
+            nodes and stores edge state in a circular buffer. The latter two
+            require lazy unrooting and support both growth schedules.
+            The default selects ``'sparse'`` with lazy unrooting, at least two
+            sheets, and no nodes below the floor. Other configurations and
+            diagnostic runs use the full window. After diagnostics, reset to
+            resume sparse or sheet decoding.
         :param skip_idle_half: in the 2:1 schedule, skip half growth and half
             merging when no node can half-grow. Set to ``False`` to retain
             the original phase sequence for timing and history.
@@ -139,10 +141,19 @@ class Snowflake(BaseUF):
         self._rotated = isinstance(code, Surface) and code.ROTATED
         super().__init__(code)
         self._SCHEDULE: _Schedule = (_TwoOne if schedule == '2:1' else _OneOne)(self)
-        self._EDGES = {
-            e: _Edge(self, e) for e in self.CODE.EDGES
+        edge_indices = tuple(
+            e for e in self.CODE.EDGES
             if all(v[time_axis] < window_height for v in e)
-        }
+        )
+        edge_ring = _EdgeRing(code, edge_indices) if selected_method == 'sparse' else None
+        self._edge_ring = edge_ring
+        self._EDGES: dict[Edge, _Edge]
+        if edge_ring is None:
+            self._EDGES = {e: _Edge(self, e) for e in edge_indices}
+            node_type = _Node
+        else:
+            self._EDGES = {e: _RingEdge(self, e, edge_ring) for e in edge_indices}
+            node_type = _SparseNode
         if _neighbor_order is None:
             if isinstance(code, Repetition):
                 _neighbor_order = ('W', 'E', 'D', 'U')
@@ -151,7 +162,7 @@ class Snowflake(BaseUF):
             else:
                 _neighbor_order = ('NWD', 'N', 'NU', 'WD', 'W', 'D', 'U', 'E', 'EU', 'SD', 'S', 'SEU')
         self._NEIGHBOR_ORDER = tuple(_neighbor_order)
-        self._NODES = {v: _Node(
+        self._NODES = {v: node_type(
             self,
             v,
             merger=merger,
@@ -159,10 +170,7 @@ class Snowflake(BaseUF):
         ) for v in self.CODE.NODES
         if v[time_axis] < window_height}
         for node in self._NODES.values():
-            node._adjacency = tuple(
-                (pointer, self._EDGES[e], self._NODES[e[index]])
-                for pointer, (e, index) in node.NEIGHBORS.items()
-            )
+            node._init_adjacency()
         self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
         self._stage = Stage.DROP
         """The current stage of the decoder.
@@ -200,8 +208,8 @@ class Snowflake(BaseUF):
         self.active_depths: Counter[int] = Counter()
         """Counts by active depth, sampled at the start of each merging pass."""
         self._fast_window: _SparseWindow | _SheetWindow | None = None
-        if selected_method == 'sparse':
-            self._fast_window = _SparseWindow(self)
+        if edge_ring is not None:
+            self._fast_window = _SparseWindow(self, edge_ring)
         elif selected_method == 'sheets':
             self._fast_window = _SheetWindow(self)
         self._use_fast_window = self._fast_window is not None
@@ -1269,7 +1277,7 @@ class _Node(NodeEdgeMixin):
         # `next_pointer` as always overwritten in `drop` before next used in `update_after_drop`
         # `next_whole` as always overwritten in `drop` before next used in `update_after_drop`
 
-    def grow(self) -> set[Edge] | None:
+    def grow(self) -> list[Edge] | None:
         """Grow if active, then find broken pointers.
         
         Used only in 1:1 schedule.
@@ -1278,7 +1286,7 @@ class _Node(NodeEdgeMixin):
         self.FRIENDSHIP.find_broken_pointers()
         return grown_edges
 
-    def grow_whole(self) -> set[Edge] | None:
+    def grow_whole(self) -> list[Edge] | None:
         """Grow if active and whole, then find broken pointers."""
         grown_edges = None
         if self.active and self.whole:
@@ -1288,10 +1296,10 @@ class _Node(NodeEdgeMixin):
         self.FRIENDSHIP.find_broken_pointers()
         return grown_edges
 
-    def grow_half(self) -> set[Edge] | None:
+    def grow_half(self) -> list[Edge] | None:
         """Clear the unrooting flags and grow if eligible.
 
-        Return ``None`` if ineligible, or the changed edges (possibly empty).
+        Return ``None`` if ineligible, or the newly fully grown edges (possibly empty).
         """
         self.unrooted = False
         self.next_unrooted = False
@@ -1299,17 +1307,28 @@ class _Node(NodeEdgeMixin):
             return self._grow()
         return None
     
-    def _grow(self) -> set[Edge]:
-        """Increment incident edge growth and return the changed edges."""
+    def _init_adjacency(self):
+        s = self.SNOWFLAKE
+        self._adjacency = tuple(
+            (pointer, s.EDGES[e], s.NODES[e[index]])
+            for pointer, (e, index) in self.NEIGHBORS.items()
+        )
+
+    def _grow(self) -> list[Edge]:
+        """Increment incident edge growth and return the newly fully grown edges."""
         s = self.SNOWFLAKE
         edges_to_grow = {
             e for e, _ in self.NEIGHBORS.values()
             if s.EDGES[e].growth in s._ACTIVE_GROWTH_VALUES
         }
+        newly_full = []
         for e in edges_to_grow:
-            s.EDGES[e].growth += Growth.INCREMENT
+            edge = s.EDGES[e]
+            edge.growth += Growth.INCREMENT
+            if edge.growth is Growth.FULL:
+                newly_full.append(e)
         self.whole ^= True
-        return edges_to_grow
+        return newly_full
 
     def update_access(self):
         """Update access.
@@ -1360,6 +1379,46 @@ class _Node(NodeEdgeMixin):
         # `next_active` as always overwritten in `syncing` before next used in `update_after_merging`
         # `next_unrooted` as value correct (unless edited) for next use in `update_after_merging`
         # `next_grown` as value correct for next use in `flooding`
+
+
+class _SparseNode(_Node):
+    """Use cached sheet and slot indices for edge growth and access."""
+
+    _HALF_GROWTH = int(Growth.HALF)
+    _FULL_GROWTH = int(Growth.FULL)
+
+    def _init_adjacency(self):
+        s = self.SNOWFLAKE
+        self._edge_sheets = cast(_EdgeRing, s._edge_ring).sheets
+        adjacency: list[tuple[direction, int, int, _Node, Edge]] = []
+        for pointer, (e, index) in self.NEIGHBORS.items():
+            edge = cast(_RingEdge, s.EDGES[e])
+            adjacency.append((pointer, edge.layer, edge.slot, s.NODES[e[index]], e))
+        self._ring_adjacency = tuple(adjacency)
+
+    def _grow(self) -> list[Edge]:
+        newly_full = []
+        sheets = self._edge_sheets
+        half, full = self._HALF_GROWTH, self._FULL_GROWTH
+        for _, layer, slot, _, index in self._ring_adjacency:
+            state = sheets[layer].state
+            value = state[slot]
+            growth = value & GROWTH_MASK
+            if growth < full:
+                state[slot] = value + 1
+                if growth == half:
+                    newly_full.append(index)
+        self.whole ^= True
+        return newly_full
+
+    def update_access(self):
+        sheets = self._edge_sheets
+        full = self._FULL_GROWTH
+        self.access = {
+            pointer: neighbor
+            for pointer, layer, slot, neighbor, _ in self._ring_adjacency
+            if sheets[layer].state[slot] & GROWTH_MASK == full
+        }
 
 
 class Friendship(abc.ABC):
@@ -1497,7 +1556,7 @@ class _FastMerger(_Merger):
 class _Schedule(abc.ABC):
     """Abstract base class for the cluster growth schedule."""
 
-    growth_rounds: tuple[tuple[bool, Callable[[_Node], set[Edge] | None]], ...]
+    growth_rounds: tuple[tuple[bool, Callable[[_Node], list[Edge] | None]], ...]
     """Pairs of the merging ``whole`` flag and the node growth operation."""
     final_stage: Stage
 
@@ -1718,6 +1777,40 @@ class _Edge(NodeEdgeMixin):
         """
         self.growth = self.next_growth
         self.correction = self.next_correction
+
+
+class _RingEdge(_Edge):
+    """Expose edge state at a fixed logical location in the rotating sheets."""
+
+    _GROWTH_VALUES = (Growth.UNGROWN, Growth.HALF, Growth.FULL, Growth.BURNT)
+
+    def __init__(self, snowflake: Snowflake, index: Edge, ring: _EdgeRing):
+        self.layer, self.slot = ring.location(snowflake.CODE, index)
+        self._sheets = ring.sheets
+        super().__init__(snowflake, index)
+
+    @property
+    def growth(self):
+        return self._GROWTH_VALUES[self._sheets[self.layer].state[self.slot] & GROWTH_MASK]
+
+    @growth.setter
+    def growth(self, value: Growth):
+        state = self._sheets[self.layer].state
+        state[self.slot] = (state[self.slot] & CORRECTION_BIT) | (value & GROWTH_MASK)
+
+    @property
+    def correction(self):
+        return bool(self._sheets[self.layer].state[self.slot] & CORRECTION_BIT)
+
+    @correction.setter
+    def correction(self, value: bool):
+        sheet = self._sheets[self.layer]
+        if value:
+            sheet.state[self.slot] |= CORRECTION_BIT
+            sheet.corrected.add(self.slot)
+        else:
+            sheet.state[self.slot] &= GROWTH_MASK
+            sheet.corrected.discard(self.slot)
 
 
 class _Contact(abc.ABC):

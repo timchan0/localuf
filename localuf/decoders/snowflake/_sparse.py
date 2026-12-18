@@ -2,50 +2,44 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from localuf.constants import Growth
 from localuf.type_aliases import Node
 
 if TYPE_CHECKING:
-    from localuf.decoders.snowflake.main import Snowflake, _Edge, _Node
+    from localuf._schemes import Frugal
+    from localuf.decoders.snowflake._edge_ring import _EdgeRing
+    from localuf.decoders.snowflake.main import Snowflake, _Node
 
 
 class _SparseWindow:
-    """Track incoming defects and grown edges, retaining tracked nodes until they fall out.
+    """Retain nodes from incoming defects and fully grown edges until they fall out.
 
-    Track half-grown edges for future growth. Add their endpoints to the node
-    worklist when the edges become fully grown and can carry defects.
     Nodes outside the node worklist are pristine.
     """
 
-    def __init__(self, decoder: Snowflake):
+    def __init__(self, decoder: Snowflake, edge_ring: _EdgeRing):
         self._decoder = decoder
+        self._edge_ring = edge_ring
         code = decoder.CODE
+        self._scheme = cast('Frugal', code.SCHEME)
         time_axis = code.TIME_AXIS
-        nodes, edges = decoder.NODES, decoder.EDGES
+        nodes = decoder.NODES
         self._node_below = {
             node: nodes[code.raise_node(v, -1)] for v, node in nodes.items() if v[time_axis] > 0
         }
-        self._edge_below = {
-            edge: edges[code.raise_edge(e, -1)]
-            for e, edge in edges.items() if all(v[time_axis] > 0 for v in e)
-        }
         self._node_order = {node: i for i, node in enumerate(nodes.values())}
-        self._floor_order = {
-            edge: i for i, edge in enumerate(edges.values()) if edge not in self._edge_below
-        }
         self.reset()
 
     def reset(self):
         self._nodes: set[_Node] = set()
-        self._edges: set[_Edge] = set()
 
     def decode(self, syndrome: set[Node]) -> tuple[int, bool]:
         """Return the number of busy merge passes and whether half merging ran."""
-        if not self._nodes and not self._edges and not syndrome:
+        # A grown edge leaves the window no later than the tracked endpoint that grew it.
+        if not self._nodes and not syndrome:
             return 0, False
-        self._drop_edges()
+        self._edge_ring.drop(self._scheme.pairs)
         self._drop_nodes(syndrome)
         if not self._nodes:
             return 0, False
@@ -57,16 +51,13 @@ class _SparseWindow:
         for whole, grow_node in decoder._SCHEDULE.growth_rounds:
             grew = False
             for node in nodes:
-                changed_edges = grow_node(node)
+                newly_full = grow_node(node)
                 # An eligible node toggles its whole flag even if every incident edge is full.
-                grew |= changed_edges is not None
-                if changed_edges:
-                    for e in changed_edges:
-                        edge = decoder.EDGES[e]
-                        self._edges.add(edge)
-                        if edge.growth is Growth.FULL:
-                            self._nodes.add(decoder.NODES[e[0]])
-                            self._nodes.add(decoder.NODES[e[1]])
+                grew |= newly_full is not None
+                if newly_full:
+                    for u, v in newly_full:
+                        self._nodes.add(decoder.NODES[u])
+                        self._nodes.add(decoder.NODES[v])
             if not whole:
                 if not grew and decoder._skip_idle_half:
                     break
@@ -78,24 +69,6 @@ class _SparseWindow:
             while decoder._merge_step(nodes, whole):
                 runtime += 1
         return runtime, ran_half
-
-    def _drop_edges(self):
-        next_edges: set[_Edge] = set()
-        committed: list[_Edge] = []
-        for edge in self._edges:
-            below = self._edge_below.get(edge)
-            if below is not None:
-                edge._drop_to(below)
-                next_edges.add(below)
-            elif edge.correction:
-                committed.append(edge)
-        for edge in sorted(committed, key=self._floor_order.__getitem__):
-            edge.CONTACT.drop()
-        for edge in self._edges - next_edges:
-            edge.reset()
-        for edge in next_edges:
-            edge.update_after_drop()
-        self._edges = next_edges
 
     def _drop_nodes(self, syndrome: set[Node]):
         next_nodes: set[_Node] = set()

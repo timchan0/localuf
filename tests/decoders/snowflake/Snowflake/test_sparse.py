@@ -64,20 +64,23 @@ def test_sparse_adds_edge_endpoints_only_when_fully_grown():
     decoder = Snowflake(code, method='sparse')
     window = decoder._fast_window
     top = code.SCHEME.WINDOW_HEIGHT - 1
+    sheets = decoder._edge_ring.sheets
+    floor = sheets[0]
     decoder.decode({(1, top)})
+    assert sheets[-1] is floor
 
     decoder.decode(set())
     grown_node = decoder.NODES[1, top - 1]
     half_grown = {decoder.EDGES[e] for e, _ in grown_node.NEIGHBORS.values()}
     assert half_grown
-    assert window._edges == half_grown
+    assert {edge for edge in decoder.EDGES.values() if edge.growth is not Growth.UNGROWN} == half_grown
     assert all(edge.growth is Growth.HALF for edge in half_grown)
     assert window._nodes == {grown_node}
 
     decoder.decode(set())
     fully_grown = {code.raise_edge(edge.INDEX, -1) for edge in half_grown}
-    assert window._edges == {decoder.EDGES[e] for e in fully_grown}
-    assert all(edge.growth is Growth.FULL for edge in window._edges)
+    assert {e for e, growth in decoder.growth.items() if growth is not Growth.UNGROWN} == fully_grown
+    assert all(decoder.EDGES[e].growth is Growth.FULL for e in fully_grown)
     assert window._nodes == {decoder.NODES[v] for e in fully_grown for v in e}
 
 
@@ -183,13 +186,16 @@ def test_optimised_method_unroots_broken_floor_pointers(lightstim, monkeypatch, 
 
 @pytest.mark.parametrize('method', ['sheets', 'sparse'])
 def test_optimised_diagnostics_use_full_window(lightstim, method):
-    code_options = dict(noise='circuit-level', scheme='frugal', rotated=True)
-    reference = Snowflake(Surface(3, **code_options), method='full')
-    candidate = Snowflake(Surface(3, **code_options), method=method)
+    code_options = dict(d=5, noise='circuit-level', scheme='frugal', rotated=True)
+    reference = Snowflake(Surface(**code_options), method='full')
+    candidate = Snowflake(Surface(**code_options), method=method)
     h = reference.CODE.SCHEME.WINDOW_HEIGHT
     syndrome = {(1, 0, h-1)}
     for decoder in (reference, candidate):
         decoder.decode(syndrome)
+        decoder.decode(set())
+        decoder.decode(set())
+        assert decoder.correction
         decoder.init_history()
         decoder.log_active_depth = True
     options = dict(log_history='fine', log_floor_history=True, time_only='all')
@@ -203,9 +209,14 @@ def test_optimised_diagnostics_use_full_window(lightstim, method):
         decoder.log_active_depth = False
     assert candidate.decode(syndrome) == reference.decode(syndrome)
     assert _state(candidate) == _state(reference)
+    assert _state(candidate.history[0]) == _state(reference.history[0])
     assert not candidate._use_fast_window
 
-    candidate.reset()
+    for decoder in (reference, candidate):
+        decoder.CODE.SCHEME.reset()
+        decoder.reset()
+        decoder.decode(syndrome)
+    assert _state(candidate) == _state(reference)
     assert candidate._use_fast_window
 
 
