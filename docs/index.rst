@@ -6,3 +6,4 @@ localuf documentation
    :caption: Contents:
 
    api
+   class_structure

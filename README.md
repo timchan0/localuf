@@ -107,10 +107,11 @@ If you just want to read the documentation,
 click the blue **Documentation** badge at the top of this README.
 
 Optionally, you can build the HTML docs locally.
-First ensure you are in a Python environment (conda env, venv, etc.) where Sphinx is installed:
+Install Sphinx in your Python environment and ensure Graphviz's `dot` command is on your `PATH`.
 
 - One-liner: `sphinx-build -b html docs docs/_build/html`
 - Or via Makefile: `make -C docs html`
 
 ## Code Structure
-All UML class diagrams can be found in [`uml_class_diagrams.md`](https://github.com/timchan0/localuf/blob/main/uml_class_diagrams.md).
+The [class structure page](https://timchan0.github.io/localuf/class_structure.html)
+shows inheritance diagrams generated from the source code on each docs build.

@@ -19,6 +19,7 @@ author = "Tim Chan"
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
+    "sphinx.ext.inheritance_diagram",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
 ]
@@ -41,6 +42,7 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "alabaster"
 html_static_path = ["_static"]
+graphviz_output_format = "svg"
 
 
 # If your docs environment does not have all runtime deps installed,
