@@ -43,15 +43,16 @@ def test_get_logical_error(sf_frugal3: Frugal):
     assert sf_frugal3.pairs._dc == {}
 
 
-def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal):
-    decoder = Snowflake(sf_frugal3._CODE)
+@pytest.mark.parametrize(('schedule', 'fixed_steps'), [('1:1', 2), ('2:1', 3)])
+def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal, schedule, fixed_steps):
+    decoder = Snowflake(sf_frugal3._CODE, schedule=schedule)
 
     sf_frugal3.run(decoder, 0, 1, False, False, ('min_defect_height',), 'all')
 
     assert decoder.confidence_score_history['min_defect_height'] == (
         [sf_frugal3.WINDOW_HEIGHT] * sf_frugal3._CODE.D
     )
-    assert sf_frugal3.step_counts[0] > 0
+    assert sf_frugal3.step_counts == [sf_frugal3._CODE.D * fixed_steps]
 
 
 @pytest.mark.parametrize(('schedule', 'passes_per_cycle'), [('1:1', 1), ('2:1', 2)])

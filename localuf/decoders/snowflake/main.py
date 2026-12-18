@@ -353,13 +353,12 @@ class Snowflake(BaseUF):
                 ''.join(str(int(e.correction)) for e in self._LOWEST_EDGES))
         self.drop(syndrome)
         if log_history == 'fine': self.append_history()
+        runtime = int(time_only == 'all')
         if defects_possible:
-            runtime = self._SCHEDULE.finish_decode(
+            runtime += self._SCHEDULE.finish_decode(
                 log_history=log_history,
                 time_only=time_only,
             )
-        else:
-            runtime = 1 if time_only == 'all' else 0
         for metric in metrics:
             if metric == 'throughput':
                 metric_value = 1/runtime
@@ -440,16 +439,16 @@ class Snowflake(BaseUF):
         :param log_history: as in ``decode`` inputs.
         :param time_only: as in ``decode`` inputs.
         
-        :return runtime: Number of timesteps to complete growth round.
+        :return runtime: Number of merging timesteps counted.
         """
         self._use_fast_window = False
-        runtime = -1 if time_only == 'merging' else 1 if time_only == 'all' else 0
+        runtime = 0
         nodes = self.NODES.values()
         while True:
             if self.log_active_depth:
                 self.active_depths[self.active_depth()] += 1
             busy = self._merge_step(nodes, whole)
-            runtime += (time_only!='unrooting') or any(node.cid==RESET for node in nodes)
+            runtime += any(node.cid == RESET for node in nodes) if time_only == 'unrooting' else busy
             if not busy:
                 break
             if log_history == 'fine': self.append_history()
@@ -1523,11 +1522,14 @@ class _OneOne(_Schedule):
         self.grow()
         if log_history == 'fine': self._SNOWFLAKE.append_history()
         self._SNOWFLAKE._stage += Stage.INCREMENT
-        return self._SNOWFLAKE.merge(
+        runtime = self._SNOWFLAKE.merge(
             whole=True,
             log_history=log_history,
             time_only=time_only,
         )
+        if time_only == 'all':
+            runtime += 1
+        return runtime
     
     def grow(self):
         for node in self._SNOWFLAKE.NODES.values():
@@ -1550,6 +1552,7 @@ class _TwoOne(_Schedule):
         for whole, _ in self.growth_rounds:
             self._SNOWFLAKE._stage += Stage.INCREMENT
             self.grow(whole)
+            runtime += time_only == 'all'
             if log_history == 'fine': self._SNOWFLAKE.append_history()
             self._SNOWFLAKE._stage += Stage.INCREMENT
             runtime += self._SNOWFLAKE.merge(
