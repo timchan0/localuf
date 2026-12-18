@@ -471,7 +471,7 @@ direction LR
         int ID
         Friendship FRIENDSHIP
         dict NEIGHBORS
-        _Unrooter UNROOTER
+        _FullUnrooter UNROOTER
         bool active
         bool whole
         int cid
@@ -539,17 +539,12 @@ direction LR
     IFriendship <|.. EagerFriendship
     IFriendship <|.. LazyFriendship
 
-    class IUnrooter{
-        <<interface>>
-        start()
+    class _FullUnrooter{
+        start_in_merging()
+        start_in_grow()
         flooding()
     }
-    class _Unrooter{<<abstract>>}
-    _Node "1" *--* "1" IUnrooter
-    _FullUnrooter --|> _Unrooter
-    _SimpleUnrooter --|> _Unrooter
-    IUnrooter <|.. _FullUnrooter
-    IUnrooter <|.. _SimpleUnrooter
+    _Node "1" *--* "1" _FullUnrooter
 
     class IMerger{
         <<interface>>

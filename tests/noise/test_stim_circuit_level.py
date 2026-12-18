@@ -338,8 +338,6 @@ def test_rotated_snowflake_processors_and_pointers(lightstim, d):
     labels = decoder._labels()
     node_labels = decoder._labels(show_global=False)
     assert {v for v in labels if labels[v] != node_labels[v]} == {(1, -1, h-1)}
-    with pytest.raises(ValueError, match='full unrooter'):
-        Snowflake(code, unrooter='simple')
 
 
 @pytest.mark.parametrize('eager_unroot', [False, True])

@@ -7,10 +7,9 @@ from localuf.constants import Growth
 from localuf.decoders import Snowflake
 from localuf.decoders.policies import DecodeDrawer
 
-@pytest.mark.parametrize("unrooter", ['full', 'simple'])
-def test_init(snowflake: Snowflake, unrooter):
+def test_init(snowflake: Snowflake):
     with mock.patch("localuf.decoders.uf.BaseUF.__init__") as mock_init:
-        snowflake.__init__(snowflake.CODE, unrooter=unrooter)
+        snowflake.__init__(snowflake.CODE)
         mock_init.assert_called_once_with(snowflake.CODE)
     assert type(snowflake._NODES) is dict
     assert type(snowflake._EDGES) is dict

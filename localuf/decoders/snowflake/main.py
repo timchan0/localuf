@@ -66,7 +66,6 @@ class Snowflake(BaseUF):
             merger: Literal['fast', 'slow'] = 'fast',
             schedule: Literal['2:1', '1:1'] = '2:1',
             eager_unroot: bool = False,
-            unrooter: Literal['full', 'simple'] = 'full',
             _neighbor_order: Iterable[direction] | None = None,
             _include_timelike_lowest_edges: bool = True,
             *,
@@ -80,12 +79,6 @@ class Snowflake(BaseUF):
         :param eager_unroot: whether to eagerly unroot nodes.
             If ``True``, unrooting occurs at each broken pointer.
             If ``False``, unrooting occurs only if a defect is about to be pushed along a broken pointer.
-        :param unrooter: the type of unrooting process to use.
-            If ``'full'``, each node in the amputated cluster resets its CID and pointer
-            so that the pointer tree structure can be rebuilt from scratch,
-            via further merging timesteps.
-            If ``'simple'``, the node at breaking point only
-            establishes the shortest path to a boundary.
         :param _neighbor_order: optionally customizes the order in which each node checks its neighbors.
             For the repetition code, this should be an iterable of the four directions
             ('W', 'E', 'D', 'U') in some order.
@@ -103,9 +96,9 @@ class Snowflake(BaseUF):
             the purely timelike (i.e. 'up') edges in ``self._LOWEST_EDGES``.
         :param method: ``'full'`` sweeps the whole window, ``'sheets'`` uses
             top-down sweeps with early stopping, and ``'sparse'`` tracks touched
-            nodes and edges. The latter two require lazy, full unrooting and
+            nodes and edges. The latter two require lazy unrooting and
             support both growth schedules. The default selects ``'sparse'``
-            with lazy, full unrooting, at least two sheets, and no nodes below
+            with lazy unrooting, at least two sheets, and no nodes below
             the floor. Other configurations and diagnostic runs use the full
             window. After diagnostics, reset to resume sparse or sheet decoding.
 
@@ -129,8 +122,8 @@ class Snowflake(BaseUF):
             requirement = None
             if selected_method == 'sparse' and window_height < 2:
                 requirement = 'a window height of at least 2'
-            elif eager_unroot or unrooter != 'full':
-                requirement = 'lazy, full unrooting'
+            elif eager_unroot:
+                requirement = 'lazy unrooting'
             elif any(v[time_axis] < 0 for v in code.NODES):
                 requirement = 'a decoding graph with no nodes below the floor'
             if requirement is not None:
@@ -139,8 +132,6 @@ class Snowflake(BaseUF):
                 selected_method = 'full'
         self._method = selected_method
         self._rotated = isinstance(code, Surface) and code.ROTATED
-        if self._rotated and unrooter == 'simple':
-            raise ValueError('Rotated Snowflake requires the full unrooter.')
         super().__init__(code)
         self._SCHEDULE: _Schedule = (_TwoOne if schedule == '2:1' else _OneOne)(self)
         self._EDGES = {
@@ -160,7 +151,6 @@ class Snowflake(BaseUF):
             v,
             merger=merger,
             eager_unroot=eager_unroot,
-            unrooter=unrooter,
         ) for v in self.CODE.NODES
         if v[time_axis] < window_height}
         self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
@@ -1067,14 +1057,12 @@ class _Node(NodeEdgeMixin):
             index: Node,
             merger: Literal['fast', 'slow'] = 'fast',
             eager_unroot: bool = False,
-            unrooter: Literal['full', 'simple'] = 'full',
         ) -> None:
         """
         :param snowflake: the decoder the node belongs to.
         :param index: index of node.
         :param merger: decides whether to flood before syncing (fast) or vice versa (slow) in a merging step.
         :param eager_unroot: whether to eagerly unroot.
-        :param unrooter: the type of unrooting process to use.
         """
         self._SNOWFLAKE = snowflake
         self._INDEX = index
@@ -1098,7 +1086,7 @@ class _Node(NodeEdgeMixin):
         """Whether this is a boundary node."""
         self.MERGER = _FastMerger(self) if merger == 'fast' else _SlowMerger(self)
         """Provides the node's merging step."""
-        self._UNROOTER = _FullUnrooter(self) if unrooter == 'full' else _SimpleUnrooter(self)
+        self._UNROOTER = _FullUnrooter(self)
 
         self.active: bool
         """Whether this node belongs to an active cluster.
@@ -1582,28 +1570,16 @@ class _TwoOne(_Schedule):
             node.update_access()  # TODO: speed up by changing just the accesses affected
 
 
-class _Unrooter(abc.ABC):
-    """Abstract base class for the type of unrooting process to use."""
+class _FullUnrooter:
+    """Reset the CID and pointer of each node in the amputated cluster.
+
+    Further merging timesteps rebuild the pointer tree.
+    """
 
     def __init__(self, node: _Node):
         """Input: ``node`` the node the unrooter belongs to."""
         self._NODE = node
         """The node this unrooter belongs to."""
-
-    @abc.abstractmethod
-    def start_in_merging(self):
-        """Start unrooting the node in the merging stage."""
-
-    @abc.abstractmethod
-    def start_in_grow(self):
-        """Start unrooting the node in the grow stage."""
-
-    @abc.abstractmethod
-    def flooding(self, whole: bool):
-        """Update ``pointer, cid`` depending on access.
-        
-        :param whole: If true, additionally update ``unrooted`` and ``grown``.
-        """
 
     def _compare_cid(self, pointer: direction, neighbor: _Node):
         """Update ``next_cid`` depending on ``neighbor.cid``."""
@@ -1618,17 +1594,8 @@ class _Unrooter(abc.ABC):
             self._NODE.busy = True
             self._NODE.next_grown = True
 
-
-class _FullUnrooter(_Unrooter):
-    """Full unrooting process where each node in the amputated cluster resets its CID and pointer.
-    
-    This is so that the pointer tree structure can be rebuilt from scratch,
-    via further merging timesteps.
-    
-    Extends ``_Unrooter``.
-    """
-
     def start_in_merging(self):
+        """Start unrooting the node in the merging stage."""
         # TODO: move self._NODE.busy into here
         self._NODE.next_cid = RESET
         self._NODE.pointer = 'C'
@@ -1637,13 +1604,18 @@ class _FullUnrooter(_Unrooter):
         # `next_pointer` as always overwritten in `drop` before next used in `NODE.update_after_drop`
 
     def start_in_grow(self):
+        """Start unrooting the node in the grow stage."""
         self._NODE.cid = RESET
         self._NODE.pointer = 'C'
         # NEED NOT RESET...
         # `next_cid` as always overwritten in `NODE.flooding`
         # `next_pointer` as always overwritten in `drop` before next used in `NODE.update_after_drop`
     
-    def flooding(self, whole):
+    def flooding(self, whole: bool):
+        """Update the pointer and CID based on accessible neighbors.
+
+        :param whole: whether to also relay growth from neighbors.
+        """
         if self._NODE.cid == RESET:  # finish unrooting `self._NODE`
             self._NODE.busy = True
             self._NODE.next_cid = self._NODE.ID
@@ -1659,48 +1631,6 @@ class _FullUnrooter(_Unrooter):
                     self._compare_cid(pointer, neighbor)
                 if whole:
                     self._check_grown(neighbor)
-
-
-class _SimpleUnrooter(_Unrooter):
-    """Simple unrooting process where the node at breaking point only establishes the shortest path to a boundary.
-    
-    Extends ``_Unrooter``.
-    """
-
-    def __init__(self, node: _Node):
-        super().__init__(node)
-        code = node.SNOWFLAKE.CODE
-        self._CLOSEST_BOUNDARY_DIRECTION = 'W' if node.INDEX[code.LONG_AXIS] < (code.D-1)/2 else 'E'
-        """Direction toward the closest spatial boundary along the code's long axis."""
-
-    def start_in_merging(self):
-        self._NODE.cid = RESET
-        self._NODE.next_cid = RESET
-
-    def start_in_grow(self):
-        self.start_in_merging()
-
-    def flooding(self, whole):
-        if self._NODE.cid == RESET:
-            if not self._NODE.unrooted and not self._NODE._IS_BOUNDARY:
-                self._wave()
-        else:
-            for pointer, neighbor in self._NODE.access.items():
-                if neighbor.cid != RESET:
-                    self._compare_cid(pointer, neighbor)
-                if whole:
-                    self._check_grown(neighbor)
-
-    def _wave(self):
-        """Propagate unroot wave toward nearest boundary."""
-        self._NODE.busy = True
-        self._NODE.next_unrooted = True
-        self._NODE.pointer = self._CLOSEST_BOUNDARY_DIRECTION
-        e, index = self._NODE.NEIGHBORS[self._NODE.pointer]
-        u = self._NODE.SNOWFLAKE.NODES[e[index]]
-        self._NODE.SNOWFLAKE.EDGES[e].growth = Growth.FULL  # physical
-        self._NODE.access[self._NODE.pointer] = u  # unphysical
-        u.next_cid = RESET
 
 
 class _Edge(NodeEdgeMixin):

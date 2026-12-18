@@ -144,12 +144,11 @@ def test_optimised_diagnostics_use_full_window(lightstim, method):
 
 
 @pytest.mark.parametrize('method', ['sheets', 'sparse'])
-@pytest.mark.parametrize('unrooting', [dict(eager_unroot=True), dict(unrooter='simple')])
-def test_optimised_method_requires_lazy_full_unrooting(method, unrooting):
+def test_optimised_method_requires_lazy_unrooting(method):
     code = Repetition(3, 'phenomenological', scheme='frugal')
-    with pytest.raises(ValueError, match='requires lazy, full unrooting'):
-        Snowflake(code, method=method, **unrooting)
-    assert Snowflake(code, **unrooting).method == 'full'
+    with pytest.raises(ValueError, match='requires lazy unrooting'):
+        Snowflake(code, method=method, eager_unroot=True)
+    assert Snowflake(code, eager_unroot=True).method == 'full'
 
 
 def test_sparse_requires_at_least_two_sheets():
