@@ -1,0 +1,103 @@
+"""Sparse worklists over Snowflake's fixed decoding graph."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from localuf.type_aliases import Node
+
+if TYPE_CHECKING:
+    from localuf.decoders.snowflake.main import Snowflake, _Edge, _Node
+
+
+class _SparseWindow:
+    """Track defects and grown edges, retaining touched nodes until they fall out.
+
+    This includes isolated defects before they grow and nodes that lose a
+    downward pointer at the floor. Nodes outside the worklist are pristine.
+    """
+
+    def __init__(self, decoder: Snowflake):
+        self._decoder = decoder
+        code = decoder.CODE
+        time_axis = code.TIME_AXIS
+        nodes, edges = decoder.NODES, decoder.EDGES
+        self._node_below = {
+            node: nodes[code.raise_node(v, -1)] for v, node in nodes.items() if v[time_axis] > 0
+        }
+        self._edge_below = {
+            edge: edges[code.raise_edge(e, -1)]
+            for e, edge in edges.items() if all(v[time_axis] > 0 for v in e)
+        }
+        self._node_order = {node: i for i, node in enumerate(nodes.values())}
+        self._floor_order = {
+            edge: i for i, edge in enumerate(edges.values()) if edge not in self._edge_below
+        }
+        self.reset()
+
+    def reset(self):
+        self._nodes: set[_Node] = set()
+        self._edges: set[_Edge] = set()
+
+    def decode(self, syndrome: set[Node]) -> int:
+        if not self._nodes and not syndrome:
+            return 0
+        self._drop_edges()
+        self._drop_nodes(syndrome)
+        if not self._nodes:
+            return 0
+
+        decoder = self._decoder
+        nodes = sorted(self._nodes, key=self._node_order.__getitem__)
+        runtime = 0
+        for whole in (True, False):
+            for node in nodes:
+                changed_edges = node.grow_whole() if whole else node.grow_half()
+                if changed_edges:
+                    for e in changed_edges:
+                        edge = decoder.EDGES[e]
+                        if edge not in self._edges:
+                            self._edges.add(edge)
+                            self._nodes.update(decoder.NODES[v] for v in e)
+            if len(self._nodes) != len(nodes):
+                nodes = sorted(self._nodes, key=self._node_order.__getitem__)
+            for node in nodes:
+                node.update_access()
+            while decoder._merge_step(nodes, whole):
+                runtime += 1
+        return runtime
+
+    def _drop_edges(self):
+        next_edges: set[_Edge] = set()
+        committed: list[_Edge] = []
+        for edge in self._edges:
+            below = self._edge_below.get(edge)
+            if below is not None:
+                edge._drop_to(below)
+                next_edges.add(below)
+            elif edge.correction:
+                committed.append(edge)
+        for edge in sorted(committed, key=self._floor_order.__getitem__):
+            edge.CONTACT.drop()
+        for edge in self._edges - next_edges:
+            edge.reset()
+        for edge in next_edges:
+            edge.update_after_drop()
+        self._edges = next_edges
+
+    def _drop_nodes(self, syndrome: set[Node]):
+        next_nodes: set[_Node] = set()
+        for node in self._nodes:
+            node._reset_cycle_flags()
+            below = self._node_below.get(node)
+            if below is not None:
+                node._drop_to(below)
+                next_nodes.add(below)
+        # Clears the old top slots before they receive the incoming syndrome.
+        for node in self._nodes - next_nodes:
+            node.reset()
+        self._decoder._load(syndrome)
+        next_nodes.update(self._decoder.NODES[v] for v in syndrome)
+        for node in next_nodes:
+            node.update_after_drop()
+        self._nodes = next_nodes

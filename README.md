@@ -58,6 +58,12 @@ decoder = Snowflake(code)
 failures, slenderness = code.SCHEME.run(decoder, noise_level=0.001, n=10)
 ```
 
+Snowflake supports `method='full'`, `method='sheets'` (sheet early stopping), and
+`method='sparse'` (sparse tracking). Pass `method` to `Snowflake` or to
+`monte_carlo` as a decoder keyword. With the default decoder rules and Stim
+circuit-level noise on either surface-code layout, the default is `'sparse'`.
+Other configurations and diagnostic runs use the full window by default.
+
 The rotated layout uses the Stim backend and Snowflake's full unrooter.
 Use `scheme='forward'` with `Macar` or `UF` for overlapping-window decoding of the rotated code.
 
