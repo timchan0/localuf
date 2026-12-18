@@ -203,8 +203,10 @@ def add_ignored_timesteps(
     the default kwargs of this function will convert it to
     the analogous output of ``sim.runtime.frugal`` with ``time_only='all'``.
     This is because the extra timesteps per layer are a drop and a grow.
-    If using Snowflake with the 2:1 schedule,
-    set ``extra_steps_per_layer=3`` as there is one additional grow timestep.
+    For Snowflake with the 2:1 schedule and ``skip_idle_half=False``,
+    set ``extra_steps_per_layer=3`` to include both growth timesteps and the drop.
+    For the default 2:1 schedule, run with ``time_only='all'`` to count the
+    half-growth timesteps that actually occur.
     """
     dc = {(d, noise_level): data[d, noise_level] + extra_steps_per_layer*layers_per_sample(int(d))
         for d, noise_level in data.columns}

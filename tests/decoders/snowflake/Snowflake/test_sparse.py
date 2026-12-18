@@ -5,6 +5,7 @@ import pytest
 from localuf import Repetition, Surface
 from localuf.constants import Growth
 from localuf.decoders import Snowflake
+from localuf.decoders.snowflake.constants import Stage
 from localuf.decoders.snowflake.main import _FullUnrooter
 
 
@@ -56,6 +57,49 @@ def test_optimised_method_matches_full_window(lightstim, monkeypatch, rotated, s
         sampling.setattr(random, 'random', random.Random(372).random)
         faults = [code.make_error(0.015) for _ in range(120)]
     replay(faults, close=True)
+
+
+@pytest.mark.parametrize(
+    ('method', 'merger', 'eager_unroot'),
+    [
+        ('full', 'fast', False),
+        ('full', 'slow', False),
+        ('full', 'fast', True),
+        ('sheets', 'fast', False),
+        ('sparse', 'fast', False),
+    ],
+)
+def test_idle_half_preserves_fault_replay(lightstim, monkeypatch, method, merger, eager_unroot):
+    decoders = [
+        Snowflake(
+            Surface(5, 'circuit-level', scheme='frugal', rotated=True),
+            method=method, merger=merger, eager_unroot=eager_unroot, **options,
+        )
+        for options in ({'skip_idle_half': False}, {})
+    ]
+    reference, candidate = decoders
+    with monkeypatch.context() as sampling:
+        sampling.setattr(random, 'random', random.Random(924).random)
+        faults = [reference.CODE.make_error(p) for p in (0.001, 0.015) for _ in range(120)]
+    final_noisy_round = len(faults) - 1
+    faults.extend(set() for _ in range(2 * reference.CODE.SCHEME.WINDOW_HEIGHT))
+
+    stages = set()
+    for i, fault in enumerate(faults):
+        outcomes = []
+        for decoder in decoders:
+            code = decoder.CODE
+            floor = tuple(edge.correction for edge in decoder._LOWEST_EDGES)
+            with monkeypatch.context() as injected:
+                injected.setattr(code.NOISE, 'make_error', lambda _: fault.copy())
+                steps = code.SCHEME.advance(0, decoder, exclude_future_boundary=i == final_noisy_round)
+            logical_errors = code.SCHEME.get_logical_error()
+            next_unrooted = {v for v, node in decoder.NODES.items() if node.next_unrooted}
+            outcomes.append((floor, steps, logical_errors, _state(decoder), next_unrooted))
+        assert outcomes[0] == outcomes[1]
+        stages.add(candidate._stage)
+
+    assert stages == {Stage.MERGING_WHOLE, Stage.MERGING_HALF}
 
 
 def test_sheet_sweep_extends_past_a_downward_defect_push(lightstim):

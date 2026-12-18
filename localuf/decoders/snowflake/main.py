@@ -70,6 +70,7 @@ class Snowflake(BaseUF):
             _include_timelike_lowest_edges: bool = True,
             *,
             method: Literal['full', 'sheets', 'sparse'] | None = None,
+            skip_idle_half: bool = True,
     ):
         """
         :param code: the code to be decoded.
@@ -101,9 +102,12 @@ class Snowflake(BaseUF):
             with lazy unrooting, at least two sheets, and no nodes below
             the floor. Other configurations and diagnostic runs use the full
             window. After diagnostics, reset to resume sparse or sheet decoding.
+        :param skip_idle_half: in the 2:1 schedule, skip half growth and half
+            merging when no node can half-grow. Set to ``False`` to retain
+            the original phase sequence for timing and history.
 
-        In a rotated distance-9 Stim benchmark, the full, sheets, and sparse
-        methods respectively took 3.52 s, 1.17 s, and 0.084 s at ``p=1e-4``,
+        In a rotated distance-9 Stim benchmark before idle half phases were skipped,
+        the full, sheets, and sparse methods took 3.52 s, 1.17 s, and 0.084 s at ``p=1e-4``,
         and 4.17 s, 1.67 s, and 0.424 s at ``p=1e-3``. These were median wall
         times from three runs with 180 requested samples each and graph and
         noise setup completed before timing. Sparse tracking showed the
@@ -131,6 +135,7 @@ class Snowflake(BaseUF):
                     raise ValueError(f"Snowflake method {method!r} requires {requirement}.")
                 selected_method = 'full'
         self._method = selected_method
+        self._skip_idle_half = skip_idle_half
         self._rotated = isinstance(code, Surface) and code.ROTATED
         super().__init__(code)
         self._SCHEDULE: _Schedule = (_TwoOne if schedule == '2:1' else _OneOne)(self)
@@ -344,8 +349,11 @@ class Snowflake(BaseUF):
             and not log_history and not log_floor_history
             and isinstance(metrics, (tuple, list)) and not metrics
         ):
-            runtime = self._fast_window.decode(syndrome)
-            self._stage = self._SCHEDULE.final_stage
+            runtime, ran_half = self._fast_window.decode(syndrome)
+            self._stage = (
+                self._SCHEDULE.final_stage if ran_half or not self._skip_idle_half
+                else Stage.MERGING_WHOLE
+            )
             return runtime
         self._stage = Stage.DROP
         if log_floor_history:
@@ -1276,7 +1284,10 @@ class _Node(NodeEdgeMixin):
         return grown_edges
 
     def grow_half(self) -> set[Edge] | None:
-        """Grow if active and half and not yet grown in the current cycle."""
+        """Clear the unrooting flags and grow if eligible.
+
+        Return ``None`` if ineligible, or the changed edges (possibly empty).
+        """
         self.unrooted = False
         self.next_unrooted = False
         if self.active and not self.whole and not self.grown:
@@ -1550,8 +1561,9 @@ class _TwoOne(_Schedule):
     def finish_decode(self, log_history, time_only):
         runtime = 0
         for whole, _ in self.growth_rounds:
+            if not self.grow(whole):
+                break
             self._SNOWFLAKE._stage += Stage.INCREMENT
-            self.grow(whole)
             runtime += time_only == 'all'
             if log_history == 'fine': self._SNOWFLAKE.append_history()
             self._SNOWFLAKE._stage += Stage.INCREMENT
@@ -1562,15 +1574,22 @@ class _TwoOne(_Schedule):
             )
         return runtime
     
-    def grow(self, whole: bool):
+    def grow(self, whole: bool) -> bool:
+        """Apply growth and report whether the phase needs a merge."""
+        nodes = self._SNOWFLAKE.NODES.values()
         if whole:
-            for node in self._SNOWFLAKE.NODES.values():
+            for node in nodes:
                 node.grow_whole()
         else:
-            for node in self._SNOWFLAKE.NODES.values():
-                node.grow_half()
-        for node in self._SNOWFLAKE.NODES.values():
+            grew = False
+            for node in nodes:
+                grew |= node.grow_half() is not None
+            if not grew and self._SNOWFLAKE._skip_idle_half:
+                # Clearing unrooted flags alone preserves the whole-merge fixed point.
+                return False
+        for node in nodes:
             node.update_access()  # TODO: speed up by changing just the accesses affected
+        return True
 
 
 class _FullUnrooter:

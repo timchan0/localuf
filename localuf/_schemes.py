@@ -595,12 +595,12 @@ class Frugal(_Streaming):
             for each drop, each grow, and each merging step ('all');
             each merging step only ('merging');
             or each unrooting step only ('unrooting').
-            Note: if commit height is 1 and window height is d,
-            then changing from 'merging' to 'all' simply increases each step count by 2d
-            [for a total step count increase of 2dn]
-            in the case of Snowflake with the 1:1 schedule.
-            In the case of the 2:1 schedule, the increase of each step count is 3d.
-            This can be done post-run via ``add_ignored_timesteps``.
+            Each sample covers ``d`` decoding cycles. In the 1:1 schedule,
+            'all' adds ``2*d`` steps per sample to the 'merging' count.
+            In the 2:1 schedule, it also adds one step per half phase executed,
+            for a fixed total of ``3*d`` extra steps when ``skip_idle_half=False``.
+            Use ``add_ignored_timesteps`` for fixed additions and 'all' for
+            the default 2:1 schedule.
         :param log_active_depth: Whether to count active depths in ``decoder.active_depths``.
             Records the depth before every merging pass, including the final pass
             that finds no busy nodes. This covers the entire run, including warm-up,

@@ -79,6 +79,16 @@ Merging the diagonal `EU edge` into `E westmost` counts the same idle again.
 The correct `EU edge` multiplicity for this case is `(3, 0, 0, 0)`.
 The legacy model retains `(3, 0, 1, 0)` to reproduce the published results.
 
+## Snowflake speedup since publication
+
+Snowflake's 2:1 schedule now skips half growth and half merging when no node
+is eligible to half-grow after whole merging. This avoids an idle phase while
+preserving the correction for the same syndrome stream. This optimisation
+postdates the published numerical results. [Snowflake paper](https://quantum-journal.org/papers/q-2026-03-20-2033/)
+
+Pass `skip_idle_half=False` to `Snowflake` to use the original phase sequence
+for timing comparisons and visualisations.
+
 ## Tutorial
 See the [`demo_notebooks/intro.ipynb`](https://github.com/timchan0/localuf/blob/main/demo_notebooks/intro.ipynb)
 notebook.

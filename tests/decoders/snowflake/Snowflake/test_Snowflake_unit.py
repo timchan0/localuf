@@ -6,6 +6,7 @@ from localuf.type_aliases import Node
 from localuf.constants import Growth
 from localuf.decoders import Snowflake
 from localuf.decoders.policies import DecodeDrawer
+from localuf.decoders.snowflake.constants import Stage
 
 def test_init(snowflake: Snowflake):
     with mock.patch("localuf.decoders.uf.BaseUF.__init__") as mock_init:
@@ -157,6 +158,35 @@ class TestDecode:
                 log_history=log_history,
                 time_only=self.time_only,
             )
+
+
+@pytest.mark.parametrize(
+    ('skip_idle_half', 'stages'),
+    [
+        (True, [Stage.DROP, Stage.GROW_WHOLE]),
+        (False, [Stage.DROP, Stage.GROW_WHOLE, Stage.GROW_HALF]),
+    ],
+)
+def test_idle_half_history(snowflake3: Snowflake, skip_idle_half, stages):
+    decoder = Snowflake(snowflake3.CODE, skip_idle_half=skip_idle_half)
+    decoder.init_history()
+    steps = decoder.decode(set(), log_history='fine', time_only='all')
+    assert steps == len(decoder.history)
+    assert [frame._stage for frame in decoder.history] == stages
+    assert decoder._stage == (Stage.MERGING_WHOLE if skip_idle_half else Stage.MERGING_HALF)
+
+
+def test_half_growth_with_all_incident_edges_full(snowflake3: Snowflake):
+    node = snowflake3.NODES[0, 0]
+    node.active = True
+    node.whole = False
+    node.unrooted = node.next_unrooted = True
+    for edge, _ in node.NEIGHBORS.values():
+        snowflake3.EDGES[edge].growth = Growth.FULL
+
+    assert snowflake3._SCHEDULE.grow(whole=False)
+    assert node.whole
+    assert not node.unrooted and not node.next_unrooted
 
 
 def test_drop(snowflake: Snowflake):

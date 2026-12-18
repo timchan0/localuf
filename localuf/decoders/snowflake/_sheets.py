@@ -23,31 +23,37 @@ class _SheetWindow:
             self._depth[node] = depth
         self._sheets = tuple(tuple(sheet) for sheet in sheets)
 
-    def decode(self, syndrome: set[Node]) -> int:
+    def decode(self, syndrome: set[Node]) -> tuple[int, bool]:
+        """Return the number of busy merge passes and whether half merging ran."""
         decoder = self._decoder
         decoder._drop(syndrome)
         active = sum(1 << i for i, sheet in enumerate(self._sheets) if any(node.active for node in sheet))
         if not active and not syndrome:
-            return 0
+            return 0, False
 
         # Incoming defects are not active until the first merging pass.
         syndrome_depth = max((self._depth[decoder.NODES[v]] for v in syndrome), default=0)
         runtime = 0
         unrooted = 0
+        ran_half = False
         for whole, grow_node in decoder._SCHEDULE.growth_rounds:
             depth = (active if whole else active | unrooted).bit_length()
             if not whole and depth == 0:
                 break
+            grew = False
             for sheet in self._sheets[:depth]:
                 for node in sheet:
-                    grow_node(node)
+                    grew |= grow_node(node) is not None
             if not whole:
                 # Half growth clears unrooted flags even on inactive nodes.
                 unrooted = 0
+                if not grew and decoder._skip_idle_half:
+                    break
+                ran_half = True
             steps, active, unrooted = self._merge(whole, active, unrooted, syndrome_depth)
             syndrome_depth = 0
             runtime += steps
-        return runtime
+        return runtime, ran_half
 
     def _merge(self, whole: bool, active: int, unrooted: int, syndrome_depth: int = 0) -> tuple[int, int, int]:
         sheets = self._sheets

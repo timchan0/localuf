@@ -39,33 +39,42 @@ class _SparseWindow:
         self._nodes: set[_Node] = set()
         self._edges: set[_Edge] = set()
 
-    def decode(self, syndrome: set[Node]) -> int:
+    def decode(self, syndrome: set[Node]) -> tuple[int, bool]:
+        """Return the number of busy merge passes and whether half merging ran."""
         if not self._nodes and not syndrome:
-            return 0
+            return 0, False
         self._drop_edges()
         self._drop_nodes(syndrome)
         if not self._nodes:
-            return 0
+            return 0, False
 
         decoder = self._decoder
         nodes = sorted(self._nodes, key=self._node_order.__getitem__)
         runtime = 0
+        ran_half = False
         for whole, grow_node in decoder._SCHEDULE.growth_rounds:
+            grew = False
             for node in nodes:
                 changed_edges = grow_node(node)
+                # An eligible node toggles its whole flag even if every incident edge is full.
+                grew |= changed_edges is not None
                 if changed_edges:
                     for e in changed_edges:
                         edge = decoder.EDGES[e]
                         if edge not in self._edges:
                             self._edges.add(edge)
                             self._nodes.update(decoder.NODES[v] for v in e)
+            if not whole:
+                if not grew and decoder._skip_idle_half:
+                    break
+                ran_half = True
             if len(self._nodes) != len(nodes):
                 nodes = sorted(self._nodes, key=self._node_order.__getitem__)
             for node in nodes:
                 node.update_access()
             while decoder._merge_step(nodes, whole):
                 runtime += 1
-        return runtime
+        return runtime, ran_half
 
     def _drop_edges(self):
         next_edges: set[_Edge] = set()

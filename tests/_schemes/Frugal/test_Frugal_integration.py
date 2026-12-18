@@ -43,9 +43,12 @@ def test_get_logical_error(sf_frugal3: Frugal):
     assert sf_frugal3.pairs._dc == {}
 
 
-@pytest.mark.parametrize(('schedule', 'fixed_steps'), [('1:1', 2), ('2:1', 3)])
-def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal, schedule, fixed_steps):
-    decoder = Snowflake(sf_frugal3._CODE, schedule=schedule)
+@pytest.mark.parametrize(
+    ('options', 'fixed_steps'),
+    [({'schedule': '1:1'}, 2), ({}, 2), ({'skip_idle_half': False}, 3)],
+)
+def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal, options, fixed_steps):
+    decoder = Snowflake(sf_frugal3._CODE, **options)
 
     sf_frugal3.run(decoder, 0, 1, False, False, ('min_defect_height',), 'all')
 
@@ -55,9 +58,12 @@ def test_run_positional_metrics_and_time_only(sf_frugal3: Frugal, schedule, fixe
     assert sf_frugal3.step_counts == [sf_frugal3._CODE.D * fixed_steps]
 
 
-@pytest.mark.parametrize(('schedule', 'passes_per_cycle'), [('1:1', 1), ('2:1', 2)])
-def test_run_active_depths(sf_frugal3: Frugal, schedule, passes_per_cycle):
-    decoder = Snowflake(sf_frugal3._CODE, schedule=schedule)
+@pytest.mark.parametrize(
+    ('options', 'passes_per_cycle'),
+    [({'schedule': '1:1'}, 1), ({}, 1), ({'skip_idle_half': False}, 2)],
+)
+def test_run_active_depths(sf_frugal3: Frugal, options, passes_per_cycle):
+    decoder = Snowflake(sf_frugal3._CODE, **options)
 
     sf_frugal3.run(decoder, 0, 1, log_active_depth=True)
 
