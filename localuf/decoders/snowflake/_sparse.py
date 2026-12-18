@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from localuf.constants import Growth
 from localuf.type_aliases import Node
 
 if TYPE_CHECKING:
@@ -11,10 +12,11 @@ if TYPE_CHECKING:
 
 
 class _SparseWindow:
-    """Track defects and grown edges, retaining touched nodes until they fall out.
+    """Track incoming defects and grown edges, retaining tracked nodes until they fall out.
 
-    This includes isolated defects before they grow and nodes that lose a
-    downward pointer at the floor. Nodes outside the worklist are pristine.
+    Track half-grown edges for future growth. Add their endpoints to the node
+    worklist when the edges become fully grown and can carry defects.
+    Nodes outside the node worklist are pristine.
     """
 
     def __init__(self, decoder: Snowflake):
@@ -41,7 +43,7 @@ class _SparseWindow:
 
     def decode(self, syndrome: set[Node]) -> tuple[int, bool]:
         """Return the number of busy merge passes and whether half merging ran."""
-        if not self._nodes and not syndrome:
+        if not self._nodes and not self._edges and not syndrome:
             return 0, False
         self._drop_edges()
         self._drop_nodes(syndrome)
@@ -61,9 +63,10 @@ class _SparseWindow:
                 if changed_edges:
                     for e in changed_edges:
                         edge = decoder.EDGES[e]
-                        if edge not in self._edges:
-                            self._edges.add(edge)
-                            self._nodes.update(decoder.NODES[v] for v in e)
+                        self._edges.add(edge)
+                        if edge.growth is Growth.FULL:
+                            self._nodes.add(decoder.NODES[e[0]])
+                            self._nodes.add(decoder.NODES[e[1]])
             if not whole:
                 if not grew and decoder._skip_idle_half:
                     break

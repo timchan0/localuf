@@ -59,6 +59,28 @@ def test_optimised_method_matches_full_window(lightstim, monkeypatch, rotated, s
     replay(faults, close=True)
 
 
+def test_sparse_adds_edge_endpoints_only_when_fully_grown():
+    code = Repetition(5, 'phenomenological', scheme='frugal')
+    decoder = Snowflake(code, method='sparse')
+    window = decoder._fast_window
+    top = code.SCHEME.WINDOW_HEIGHT - 1
+    decoder.decode({(1, top)})
+
+    decoder.decode(set())
+    grown_node = decoder.NODES[1, top - 1]
+    half_grown = {decoder.EDGES[e] for e, _ in grown_node.NEIGHBORS.values()}
+    assert half_grown
+    assert window._edges == half_grown
+    assert all(edge.growth is Growth.HALF for edge in half_grown)
+    assert window._nodes == {grown_node}
+
+    decoder.decode(set())
+    fully_grown = {code.raise_edge(edge.INDEX, -1) for edge in half_grown}
+    assert window._edges == {decoder.EDGES[e] for e in fully_grown}
+    assert all(edge.growth is Growth.FULL for edge in window._edges)
+    assert window._nodes == {decoder.NODES[v] for e in fully_grown for v in e}
+
+
 @pytest.mark.parametrize(
     ('method', 'merger', 'eager_unroot'),
     [
