@@ -2,6 +2,7 @@ import builtins
 from functools import partial
 import random
 
+import numpy as np
 import pytest
 import stim
 
@@ -199,6 +200,60 @@ def test_stim_weights_and_fresh_edges(lightstim, monkeypatch, parametrization, i
         edge for edge in fresh if all(node[-1] < h for node in edge)
     }
     assert code.make_error(0) == set()
+
+
+def test_stim_batched_draws_match_single_round_draws(lightstim, monkeypatch):
+    code = Surface(3, 'circuit-level', 'forward', commit_height=2, rotated=True)
+    noise = code.NOISE
+    probabilities = {noise._base_edges[0]: 0.25, noise._base_edges[1]: 1.0}
+    monkeypatch.setattr(noise, '_edge_probabilities', lambda _: probabilities)
+    rng = np.random.default_rng(42)
+    rounds = 2 * _stim._SAMPLE_BLOCK_SIZE + 1
+    draws = iter(np.random.default_rng(42).random((rounds, len(noise._fresh_edges))).flat)
+    monkeypatch.setattr(_stim.random, 'random', lambda: next(draws))
+    monkeypatch.setattr(_stim.np.random, 'default_rng', lambda: rng)
+
+    assert list(noise._sample_error_rounds(0.001, rounds)) == [
+        noise.make_error(0.001) for _ in range(rounds)
+    ]
+    assert next(draws, None) is None
+
+
+def test_frugal_batches_noisy_rounds_and_filters_final_readout(lightstim, monkeypatch):
+    code = Surface(3, 'circuit-level', 'frugal', rotated=True)
+    scheme = code.SCHEME
+    decoder = Snowflake(code)
+    h, p, n = scheme.WINDOW_HEIGHT, 0.001, 1
+    noisy_count = h + (n+1)*code.D
+    future_fault = next(e for e in code.NOISE._fresh_edges if any(v[-1] == h for v in e))
+    sampled_rounds = []
+    loaded_rounds = []
+    original_load = scheme._load
+
+    def sample_error_rounds(noise_level, rounds):
+        assert (noise_level, rounds) == (p, noisy_count)
+        for _ in range(rounds):
+            sampled_rounds.append(future_fault)
+            yield {future_fault}
+
+    def load(error):
+        loaded_rounds.append(error.copy())
+        return original_load(error)
+
+    with monkeypatch.context() as batched:
+        batched.setattr(code.NOISE, '_sample_error_rounds', sample_error_rounds)
+        batched.setattr(scheme, '_load', load)
+        result = scheme.run(decoder, p, n, log_history='coarse', time_only='all')
+        step_counts = scheme.step_counts.copy()
+        assert decoder.history
+
+    assert sampled_rounds == [future_fault] * noisy_count
+    assert loaded_rounds == [{future_fault}] * (noisy_count-1) + [set()] * (2*h+1)
+
+    # A custom single-round sampler follows the same timeline.
+    monkeypatch.setattr(code.NOISE, 'make_error', lambda prob: {future_fault} if prob else set())
+    assert scheme.run(decoder, p, n, time_only='all') == result
+    assert scheme.step_counts == step_counts
 
 
 def test_circuit_options_add_expected_edge_faults(lightstim, circuit_options):

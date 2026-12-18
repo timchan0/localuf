@@ -1,10 +1,11 @@
 """Stim circuit-level noise for surface codes."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from itertools import chain, cycle
 from math import inf, isclose
 import random
 
+import numpy as np
 import stim
 
 from localuf.noise.main import CircuitLevel, Noise
@@ -13,6 +14,7 @@ from localuf.type_aliases import Edge, Node, Parametrization
 
 _ROUNDS = 5
 _PROBE_NOISE_LEVEL = 1e-3
+_SAMPLE_BLOCK_SIZE = 128
 # Both stabilizer types use these offsets in LightStim's patch coordinates.
 _CNOT_OFFSETS = ((0, -1), (1, 0), (-1, 0), (0, 1))
 _MEASURE_RESETS = {'M': ('R', 'MR'), 'MX': ('RX', 'MRX')}
@@ -360,6 +362,24 @@ class StimCircuitLevel(Noise):
             fresh for fresh, base in zip(self._fresh_edges, cycle(self._base_edges))
             if random.random() < probabilities.get(base, 0.0)
         }
+
+    def _sample_error_rounds(self, noise_level: float, rounds: int) -> Iterator[set[Edge]]:
+        """Yield independent fresh-region errors in blocks of Bernoulli draws."""
+        probabilities = self._edge_probabilities(noise_level)
+        fresh_edges = self._fresh_edges
+        rates = np.fromiter(
+            (probabilities.get(base, 0.0) for _, base in zip(fresh_edges, cycle(self._base_edges))),
+            dtype=float,
+            count=len(fresh_edges),
+        )
+        rng = np.random.default_rng()
+        for start in range(0, rounds, _SAMPLE_BLOCK_SIZE):
+            size = min(_SAMPLE_BLOCK_SIZE, rounds - start)
+            row_indices, edge_indices = np.nonzero(rng.random((size, len(fresh_edges))) < rates)
+            errors: list[set[Edge]] = [set() for _ in range(size)]
+            for row, edge_index in zip(row_indices.tolist(), edge_indices.tolist()):
+                errors[row].add(fresh_edges[edge_index])
+            yield from errors
 
     def get_edge_weights(self, noise_level: float | None) -> dict[Edge, tuple[float, float]]:
         if noise_level not in self._weight_cache:

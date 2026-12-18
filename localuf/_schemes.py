@@ -1,6 +1,7 @@
 import abc
 from abc import abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from functools import partial
 import itertools
 import math
 import sys
@@ -507,6 +508,8 @@ class Frugal(_Streaming):
             prob: float,
             decoder: 'Snowflake',
             exclude_future_boundary: bool = False,
+            *,
+            _error_rounds: Iterator[set[Edge]] | None = None,
             **kwargs,
     ) -> int:
         """Advance 1 decoding cycle.
@@ -523,10 +526,12 @@ class Frugal(_Streaming):
         :return timestep_count: number of decoder timesteps to complete decoding cycle.
         """
         self._raise_window()
-        error = self._CODE.make_error(
-            prob,
-            exclude_future_boundary=exclude_future_boundary,
-        )
+        if _error_rounds is None or prob == 0:
+            error = self._CODE.make_error(prob, exclude_future_boundary=exclude_future_boundary)
+        else:
+            error = next(_error_rounds)
+            if exclude_future_boundary:
+                self._CODE._exclude_future_boundary_edges(error)
         syndrome = self._load(error)
         return decoder.decode(syndrome, **kwargs)
 
@@ -634,7 +639,10 @@ class Frugal(_Streaming):
         # TODO: tighten this bound
         # Note: cleanse_count = math.ceil(self.WINDOW_HEIGHT / self._COMMIT_HEIGHT) does NOT work
         # as the committed correction will be incomplete
-        total_advance_count = transient_count + (n+1)*d + cleanse_count
+        noisy_count = transient_count + (n+1)*d
+        error_rounds = self._CODE._sample_error_rounds(noise_level, noisy_count)
+        advance = self.advance if error_rounds is None else partial(self.advance, _error_rounds=error_rounds)
+        total_advance_count = noisy_count + cleanse_count
         completed_advance_count = 0
         for instantaneous_noise_level, advance_count, time, exclude_future_boundary in itertools.chain(
             ((noise_level, transient_count, False, False),),
@@ -645,7 +653,7 @@ class Frugal(_Streaming):
         ):
             step_count = 0
             for _ in itertools.repeat(None, advance_count):
-                step_count += self.advance(
+                step_count += advance(
                     instantaneous_noise_level,
                     decoder,
                     exclude_future_boundary=exclude_future_boundary,

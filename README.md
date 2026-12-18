@@ -44,6 +44,8 @@ syndrome rounds. Destructive data readout provides the final detector layer.
 Forward and Frugal tile a steady-state layer from the interior of the detector
 error model and sample new faults only in the freshly discovered region.
 Use `scheme='frugal'` with `Snowflake`.
+Stim-backed Frugal runs batch these fault draws with NumPy independently of
+Python's `random.seed()`.
 
 Pass `rotated=True` to select the rotated layout at odd distances of at least 3.
 The rotated circuit uses LightStim's perpendicular CNOT schedule. Each detector

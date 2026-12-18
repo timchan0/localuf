@@ -1,7 +1,7 @@
 import abc
 from functools import cached_property
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Container, Sequence
+from collections.abc import Collection, Iterable, Container, Iterator, Sequence
 
 import numpy as np
 import pandas as pd
@@ -475,13 +475,26 @@ class Code(abc.ABC):
         """
         error = self.NOISE.make_error(noise_level)
         if exclude_future_boundary:
-            excluded_edges: set[Edge] = set()
-            for e in error:
-                for v in e:
-                    if v[self.TIME_AXIS] == self.SCHEME.WINDOW_HEIGHT:
-                        excluded_edges.add(e)
-            error.difference_update(excluded_edges)
+            self._exclude_future_boundary_edges(error)
         return error
+
+    def _exclude_future_boundary_edges(self, error: set[Edge]):
+        """Remove faults at the future boundary from the final noisy round."""
+        error.difference_update({
+            e for e in error if any(v[self.TIME_AXIS] == self.SCHEME.WINDOW_HEIGHT for v in e)
+        })
+
+    def _sample_error_rounds(self, noise_level: float, rounds: int) -> Iterator[set[Edge]] | None:
+        """Use batched sampling when both single-round samplers are the built-in ones."""
+        noise = self.NOISE
+        if (
+            noise_level != 0
+            and isinstance(noise, StimCircuitLevel)
+            and getattr(self.make_error, '__func__', None) is Code.make_error
+            and getattr(noise.make_error, '__func__', None) is StimCircuitLevel.make_error
+        ):
+            return noise._sample_error_rounds(noise_level, rounds)
+        return None
 
     def get_syndrome(self, error: set[Edge]):
         """Get syndrome from error configuration.

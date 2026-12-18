@@ -158,6 +158,11 @@ class Snowflake(BaseUF):
             eager_unroot=eager_unroot,
         ) for v in self.CODE.NODES
         if v[time_axis] < window_height}
+        for node in self._NODES.values():
+            node._adjacency = tuple(
+                (pointer, self._EDGES[e], self._NODES[e[index]])
+                for pointer, (e, index) in node.NEIGHBORS.items()
+            )
         self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
         self._stage = Stage.DROP
         """The current stage of the decoder.
@@ -1312,9 +1317,8 @@ class _Node(NodeEdgeMixin):
         Call after growth has changed. This method is unphysical.
         """
         self.access = {
-            pointer: self.SNOWFLAKE.NODES[e[index]]
-            for pointer, (e, index) in self.NEIGHBORS.items()
-            if self.SNOWFLAKE.EDGES[e].growth is Growth.FULL
+            pointer: neighbor for pointer, edge, neighbor in self._adjacency
+            if edge.growth is Growth.FULL
         }
 
     def syncing(self) -> '_Node | None':
