@@ -3,6 +3,7 @@
 Available functions:
 
 * batch
+* forward
 * frugal
 """
 
@@ -40,7 +41,8 @@ def batch(
     :param noise: noise model.
     :param decoder_class: the class of the decoder.
     :param validate_only: whether to time only syndrome validation or the full decoding cycle.
-    :param kwargs_for_Surface: passed to ``Surface``.
+    :param kwargs_for_Surface: passed to ``Surface``, including ``window_height``
+        for phenomenological or circuit-level noise.
     
     :return data: A DataFrame where each
         column a (stage, distance, probability);
@@ -55,7 +57,6 @@ def batch(
             d,
             noise,
             scheme=scheme,
-            window_height=None,
             **kwargs_for_Surface,
         )
         decoder = decoder_class(code)
@@ -103,7 +104,7 @@ def forward(
     :param get_buffer_height: a function with input ``d`` that outputs buffer height.
         If ``None``, buffer height is ``d``.
     
-    :return: Same as for ``batch`` where ``validate_only=True``.
+    :return: Same format as for ``batch`` with both SV and BP times.
     """
     scheme = 'forward'
     dc: dict[tuple[str, int, float], list[int]] = {}
@@ -119,7 +120,6 @@ def forward(
             d,
             noise,
             scheme=scheme,
-            window_height=None,
             commit_height=commit_height,
             buffer_height=buffer_height,
             **kwargs_for_Surface,
@@ -140,7 +140,7 @@ def frugal(
         ds: Iterable[int],
         noise_levels: Iterable[float],
         n: int,
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         noise: StreamingNoiseModel,
         time_only: Literal['all', 'merging', 'unrooting'] = 'merging',
         get_commit_height: Callable[[int], int] | None = None,
@@ -150,13 +150,13 @@ def frugal(
         circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_Snowflake,
 ):
-    """Make runtime data Snowflake.
+    """Sample Snowflake runtime.
     
     
     :param ds: an iterable of surface code distances.
     :param noise_levels: an iterable of noise levels.
     :param n: sample count.
-    :param code_class: the class of the code.
+    :param code_class: a code class or factory returning a code.
     :param noise: the noise model.
     :param time_only: whether runtime includes a timestep
         for each drop, each grow, and each merging step ('all');

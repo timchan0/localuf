@@ -12,7 +12,7 @@ from localuf.codes import Surface
 from localuf import noise
 from localuf import constants
 from localuf.constants import Growth
-from localuf.decoders.policies import DigraphMaker, DecodeDrawer
+from localuf.decoders.policies import DigraphMaker
 from localuf.decoders._base_uf import direction, BaseUF
 
 
@@ -23,7 +23,7 @@ _Pointer = direction | Node
 class LUF(BaseUF):
     """The graph used by local UF decoder.
     
-    Extends ``_BaseUF``.
+    Extends ``BaseUF``.
     
     In drawings of this graph:
     
@@ -60,8 +60,6 @@ class LUF(BaseUF):
         self._VISIBLE = visible
         self._DIGRAPH_MAKER = DigraphMaker(self.NODES.dc, self.growth)
         """Builds the NetworkX digraph of node pointers."""
-        self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
-        """Draws the decoding history for ``draw_decode()``."""
 
     @property
     def CONTROLLER(self):
@@ -317,9 +315,6 @@ class LUF(BaseUF):
         """The NetworkX digraph of fully grown pointer edges, followed by its directed and undirected edge lists."""
         return self._DIGRAPH_MAKER.pointer_digraph
     
-    def draw_decode(self, **kwargs_for_networkx_draw):
-        self._DECODE_DRAWER.draw(self.history, **kwargs_for_networkx_draw)
-
     @property
     def _FIG_WIDTH(self):
         """Figure width used by the drawer."""

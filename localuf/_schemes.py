@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover
 
 from localuf import constants
 from localuf.noise import CodeCapacity
-from localuf.type_aliases import Edge, Node, MetricName
+from localuf.type_aliases import DecodingScheme, Edge, Node, MetricName
 from localuf._pairs import LogicalCounter, Pairs
 from localuf._determinants import Determinant, SpaceDeterminant, SpaceTimeDeterminant
 
@@ -22,6 +22,20 @@ from localuf._determinants import Determinant, SpaceDeterminant, SpaceTimeDeterm
 if TYPE_CHECKING:
     from localuf._base_classes import Code, Decoder
     from localuf.decoders.snowflake.main import Snowflake
+
+
+def streaming_heights(
+    d: int,
+    scheme: DecodingScheme,
+    commit_height: int | None = None,
+    buffer_height: int | None = None,
+) -> tuple[int, int]:
+    """Fill in the default commit and buffer heights for a streaming scheme."""
+    default_commit, default_buffer = (d, d) if scheme == 'forward' else (1, 2 * (d // 2))
+    return (
+        default_commit if commit_height is None else commit_height,
+        default_buffer if buffer_height is None else buffer_height,
+    )
 
 
 class Scheme(abc.ABC):
@@ -70,7 +84,7 @@ class Scheme(abc.ABC):
             then ``n`` is the number of decoding cycles in the steady state.
             If the scheme is 'frugal',
             then ``n`` is decoding cycle count in the steady state, divided by the code distance.
-            For Snowflake, the there is 1 decoding cycle per stabiliser measurement round.
+            For Snowflake, there is one decoding cycle per stabiliser measurement round.
         
         :return logical_error_count: Logical error count.
         :return slenderness: Decoding cycle count
@@ -537,15 +551,16 @@ class Frugal(_Streaming):
 
     def _raise_window(self):
         """Raise window by ``self._COMMIT_HEIGHT`` layers."""
-        # TODO: store ``lowness, next_edge`` as attributes of each edge.
         next_error: set[Edge] = set()
+        code = self._CODE
+        time_axis = code.TIME_AXIS
+        delta_t = -self._COMMIT_HEIGHT
         for e in self.error:
-            lowness = sum(v[self._CODE.TIME_AXIS] == 0 for v in e)
-            if lowness == 0:
-                next_edge = self._CODE.raise_edge(e, delta_t=-self._COMMIT_HEIGHT)
-                next_error.add(next_edge)
-            else:
+            u, v = e
+            if u[time_axis] == 0 or v[time_axis] == 0:
                 self.pairs.load(e)
+            else:
+                next_error.add(code.raise_edge(e, delta_t=delta_t))
         self.error = next_error
 
     def _load(self, error: set[Edge]):
@@ -555,18 +570,30 @@ class Frugal(_Streaming):
         
         :return syndrome: The incremental syndrome due to ``error``.
         
-        Side effect: Update ``self.error`` and ``self.future_boundary_syndrome``.
+        Side effect: Update ``self.error`` and ``self._future_boundary_syndrome``.
         """
         self.error |= error
         syndrome = {self._CODE.raise_node(v, delta_t=-self._COMMIT_HEIGHT)
             for v in self._future_boundary_syndrome}
         self._future_boundary_syndrome.clear()
+        if not error:
+            return syndrome
+
+        time_axis = self._CODE.TIME_AXIS
+        window_height = self.WINDOW_HEIGHT
+        is_boundary = self.is_boundary
         for e in error:
             for v in e:
-                if not self.is_boundary(v):
-                    syndrome.symmetric_difference_update({v})
-                elif v[self._CODE.TIME_AXIS] == self.WINDOW_HEIGHT:  # in future boundary
-                    self._future_boundary_syndrome.symmetric_difference_update({v})
+                if not is_boundary(v):
+                    defects = syndrome
+                elif v[time_axis] == window_height:
+                    defects = self._future_boundary_syndrome
+                else:
+                    continue
+                if v in defects:
+                    defects.remove(v)
+                else:
+                    defects.add(v)
         return syndrome
 
     @override
@@ -604,8 +631,8 @@ class Frugal(_Streaming):
             'all' adds ``2*d`` steps per sample to the 'merging' count.
             In the 2:1 schedule, it also adds one step per half phase executed,
             for a fixed total of ``3*d`` extra steps when ``skip_idle_half=False``.
-            Use ``add_ignored_timesteps`` for fixed additions and 'all' for
-            the default 2:1 schedule.
+            Use ``add_ignored_timesteps`` for fixed additions and 'all' to count
+            the half phases that actually execute with the default 2:1 schedule.
         :param log_active_depth: Whether to count active depths in ``decoder.active_depths``.
             Records the depth before every merging pass, including the final pass
             that finds no busy nodes. This covers the entire run, including warm-up,
@@ -615,7 +642,8 @@ class Frugal(_Streaming):
             e.g. ``margins=(0.1, 0.1)``.
         
         :return failure_count: Failure count.
-        :return slenderness: (total layer count) / (code distance).
+        :return slenderness: The number of noisy decoding cycles, including warm-up
+            and the final noisy cycles, divided by the code distance.
         
         Side effect: Populate ``self.step_counts`` with ``n`` entries,
         each being the step count of ``d`` decoding cycles in the steady state.

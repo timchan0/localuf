@@ -1,6 +1,7 @@
 from itertools import repeat
 from unittest.mock import patch, call
 
+import pytest
 from pandas import DataFrame, MultiIndex
 
 from localuf.sim import runtime
@@ -36,7 +37,11 @@ def test_validate_only():
     assert (data.columns == MultiIndex.from_product([stages, ds, noise_levels])).all()
 
 
-def test_full():
+@pytest.mark.parametrize('code_options', [
+    {'noise': 'code capacity'},
+    {'noise': 'phenomenological', 'window_height': 4},
+])
+def test_full(code_options):
     stages = ('BP', 'SV')
     ds = [1, 2]
     noise_levels = [0, 1]
@@ -52,8 +57,8 @@ def test_full():
             ds=ds,
             noise_levels=noise_levels,
             n=n,
-            noise='code capacity',
             validate_only=False,
+            **code_options,
         )
         assert mock_me.call_args_list == len(ds) * [
             call(noise_level) for noise_level in noise_levels for _ in repeat(None, times=n)

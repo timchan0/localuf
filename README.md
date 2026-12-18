@@ -70,6 +70,10 @@ Other configurations and diagnostic runs use the full window by default.
 
 The rotated layout uses the Stim backend.
 Use `scheme='forward'` with `Macar` or `UF` for overlapping-window decoding of the rotated code.
+Simulation helpers that accept a `code_class` can also take a factory such as
+`functools.partial(Surface, rotated=True)`. For `monte_carlo`, row `m` reports
+logical failures and row `n` reports slenderness for time-dependent noise. In
+the Frugal scheme this includes warm-up and the final noisy cycles.
 
 Use `circuit_level_backend='legacy'` on `Surface` or the simulation helpers to
 reproduce the previous unrotated model without installing LightStim or to run circuit-level

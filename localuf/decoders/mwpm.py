@@ -99,19 +99,10 @@ class MWPM(Decoder):
             1. boundary nodes are all virtual,
             2. edges connected to west boundary node have fault ID 0.
         """
-        self._complementary_gap_matchings: tuple[Matching, Matching]
-        """A pair of PyMatching matching graphs for complementary gap calculation.
-        
-        The first is a PyMatching matching graph with 2 virtual boundary nodes:
-        all edges connected to the west (east) virtual boundary node have fault ID 0 (1).
+        self._complementary_matching: Matching
+        """The matching graph with the west boundary promoted to a detector."""
 
-        The second is the same as the first but the virtual boundary nodes are now detectors,
-        numbered in the same order as their fault IDs.
-        E.g. if the detector count is 6, then the virtual boundary node corresponding to fault ID 0 is numbered 6,
-        and that corresponding to fault ID 1 is numbered 7.
-        """
-
-    def _get_matching(
+    def get_matching(
             self,
             noise_level: None | float = None,
             detector_to_int: None | dict[Node, int] = None,
@@ -120,7 +111,7 @@ class MWPM(Decoder):
         
         :param noise_level: A probability that represents the noise strength.
             This is passed to ``self.CODE.NOISE.get_edge_weights()``.
-            If ``None``, all edges in ``matching`` have error probability 0 and weight 1
+            If ``None`` or zero, all edges in ``matching`` have error probability 0 and weight 1
             (before being scaled by ``self._edge_weight_modifier``).
         :param detector_to_int: An optional map from each detector node index to a unique integer.
             If ``None``, use ``self.DETECTOR_TO_INT``.
@@ -133,7 +124,7 @@ class MWPM(Decoder):
         """
         if detector_to_int is None:
             detector_to_int = self.DETECTOR_TO_INT
-        edge_weights = self.CODE.NOISE.get_edge_weights(noise_level)
+        edge_weights = self.CODE.NOISE.get_edge_weights(None if noise_level == 0 else noise_level)
         matching = Matching()
         for (u, v), (flip_probability, weight) in edge_weights.items():
             modified_weight = self._edge_weight_modifier[u, v] * weight
@@ -165,7 +156,7 @@ class MWPM(Decoder):
                     weight=modified_weight,
                     error_probability=flip_probability,
                     # following line required for
-                    # self._complementary_gap_matchings[1] in the forward decoding scheme
+                    # self._complementary_matching in the forward decoding scheme
                     merge_strategy=self._MERGE_STRATEGY,
                 )
         return matching
@@ -234,35 +225,34 @@ class MWPM(Decoder):
         if not self.CODE.MERGED_EQUIVALENT_BOUNDARY_NODES:
             raise ValueError('Complementary gap requires all equivalent boundary nodes in the decoding graph be merged.')
         syndrome_vector = self.get_binary_vector(syndrome)
-        matching_1, matching_2 = self._complementary_gap_matchings
-        correction_1, weight_1 = matching_1.decode(syndrome_vector, return_weight=True)
-        correction_1: np.ndarray[tuple[int], np.dtype[np.uint8]]
-        complementary_syndrome_vector = np.concatenate((syndrome_vector, correction_1 ^ 1))
-        _, weight_2 = matching_2.decode(complementary_syndrome_vector, return_weight=True)
-        correction_bit, = correction_1
-        return correction_bit, weight_2 - weight_1
+        correction, weight = self._matching.decode(syndrome_vector, return_weight=True)
+        correction: np.ndarray[tuple[int], np.dtype[np.uint8]]
+        complementary_syndrome_vector = np.concatenate((syndrome_vector, correction ^ 1))
+        _, complementary_weight = self._complementary_matching.decode(
+            complementary_syndrome_vector, return_weight=True,
+        )
+        correction_bit, = correction
+        return correction_bit, complementary_weight - weight
 
     def set_noise_level(self, noise_level: None | float = None):
         """Set the noise level of the decoder and preconstruct matching objects.
 
         :param noise_level: A probability that represents the noise strength.
             This is passed to ``self.CODE.NOISE.get_edge_weights()``.
-            If ``None``, all edges in the matching objects will have error probability 0 and weight 1
+            If ``None`` or zero, all edges in the matching objects will have error probability 0 and weight 1
             (before being scaled by ``self._edge_weight_modifier``).
 
         Side effects:
         * Update ``self.noise_level``.
-        * Update ``self.matching``.
-        * Update ``self._complementary_gap_matchings``.
+        * Update ``self._matching`` and ``self._complementary_matching``.
         """
-        self.noise_level = noise_level
-        self._matching = self._get_matching(noise_level=noise_level)
-        
-        matching_1 = self._get_matching(noise_level=noise_level)
-        detector_to_int_2 = self.DETECTOR_TO_INT | {
+        matching = self.get_matching(noise_level=noise_level)
+        detector_to_int_with_west = self.DETECTOR_TO_INT | {
             v: self.CODE.DETECTOR_COUNT for v in self._WEST_BOUNDARY_NODES}
-        matching_2 = self._get_matching(
+        complementary_matching = self.get_matching(
             noise_level=noise_level,
-            detector_to_int=detector_to_int_2,
+            detector_to_int=detector_to_int_with_west,
         )
-        self._complementary_gap_matchings = matching_1, matching_2
+        self.noise_level = noise_level
+        self._matching = matching
+        self._complementary_matching = complementary_matching

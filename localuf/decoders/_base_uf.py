@@ -8,6 +8,7 @@ import networkx as nx
 from localuf import constants
 from localuf._base_classes import Code, Decoder
 from localuf.constants import Growth
+from localuf.decoders.policies import DecodeDrawer
 from localuf.type_aliases import Edge, Node
 from itertools import chain, repeat
 
@@ -43,7 +44,7 @@ direction = Literal[
 class BaseUF(Decoder):
     """The abstract class representing the UF decoder (Union--Find).
     
-    Extends ``BaseDecoder``.
+    Extends ``Decoder``.
     """
 
     _ACTIVE_GROWTH_VALUES = {Growth.UNGROWN, Growth.HALF}
@@ -106,6 +107,15 @@ class BaseUF(Decoder):
         self.history.append(copy.deepcopy(
             self, memo={id(self.history): self.history}
         ))
+
+    @cached_property
+    def _DECODE_DRAWER(self):
+        """Drawer for decoders that record snapshots of themselves."""
+        return DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
+
+    def draw_decode(self, **kwargs_for_networkx_draw):
+        """Draw the recorded decoding history."""
+        self._DECODE_DRAWER.draw(self.history, **kwargs_for_networkx_draw)
 
     @cache
     def _total_edge_weight(self, noise_level: None | float = None) -> float:

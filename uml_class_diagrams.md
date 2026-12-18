@@ -143,8 +143,6 @@ direction LR
     }
     class _BaseForcer{<<abstract>>}
     CircuitLevel "1" *-- IForcer
-    CircuitLevel ..> MultisetHandler
-    MultisetHandler: pr()$
 
     _BaseForceByPair --|> _BaseForcer
     ForceByPair --|> _BaseForceByPair
@@ -502,7 +500,7 @@ direction LR
     }
     class _Edge{
         Edge INDEX
-        _Contact CONACT
+        _Contact CONTACT
         Growth growth
         bool correction
         reset()

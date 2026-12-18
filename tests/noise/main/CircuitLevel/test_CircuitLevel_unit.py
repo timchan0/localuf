@@ -126,7 +126,7 @@ def test_make_error(toy_cl: CircuitLevel, e_westmost: tuple[Edge, Edge]):
 
 
 def test_get__flip_probabilities(cl: CircuitLevel):
-    with mock.patch('localuf.noise._multiset_handler.MultisetHandler.pr') as mock_pr:
+    with mock.patch('localuf.noise.main._single_fault_probability') as mock_pr:
         cl._get_flip_probabilities(0)
         cl._get_flip_probabilities(1)
         assert mock_pr.call_args_list == [

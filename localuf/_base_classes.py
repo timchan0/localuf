@@ -9,7 +9,7 @@ import pandas as pd
 from localuf import constants
 from localuf.noise.main import Noise
 from localuf.type_aliases import CircuitLevelBackend, Coord, Edge, EdgeType, Parametrization, NoiseModel, Node, DecodingScheme
-from localuf._schemes import Scheme, Batch, Global, Forward, Frugal
+from localuf._schemes import Scheme, Batch, Global, Forward, Frugal, streaming_heights
 from localuf.noise import CircuitLevel, CodeCapacity, Phenomenological
 from localuf.noise._stim import StimCircuitLevel
 
@@ -101,120 +101,97 @@ class Code(abc.ABC):
                 'and merged redundant boundary edges.'
             )
 
-        # INNER INIT START
-        if 'batch' in scheme:
-            for height in (commit_height, buffer_height):
-                if height is not None:
-                    raise ValueError(f"Cannot specify `{height=}` for `{scheme}` scheme.")
-            if noise == 'code capacity':
-                if window_height is not None:
-                    raise ValueError(f"Cannot specify `window_height` for code capacity noise model.")
-                h = 1
-                self._N_EDGES, self._EDGES = self._code_capacity_edges(merge_equivalent_boundary_nodes)
-                self._NOISE = CodeCapacity(self.EDGES)
-            else:
-                h = d if window_height is None else window_height
-                if noise == 'phenomenological':
-                    self._N_EDGES, self._EDGES = self._phenomenological_edges(
-                        h,
-                        False,
-                        merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
-                    )
-                    self._NOISE = Phenomenological(self.EDGES)
-                elif use_stim:
-                    stim_noise = StimCircuitLevel(
-                        d, h, parametrization,
-                        merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
-                        demolition=demolition, monolingual=monolingual, rotated=self._ROTATED,
-                    )
-                    self._EDGES = stim_noise.window_edges
-                    self._N_EDGES = len(self._EDGES)
-                    self._NOISE = stim_noise
-                else:  # noise == 'circuit-level'
-                    self._N_EDGES, self._EDGES, edge_dict, merges = self._circuit_level_edges(
-                        h=h,
-                        future_boundary=False,
-                        _merge_redundant_edges=_merge_redundant_edges,
-                        merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
-                    )
-                    self._NOISE = CircuitLevel(
-                        fresh_edge_dict=edge_dict,
-                        parametrization=parametrization,
-                        demolition=demolition,
-                        monolingual=monolingual,
-                        fresh_merges=merges,
-                    )
-            self._SCHEME = Batch(self, h) if scheme == 'batch' else Global(self, h)
-        else:
+        streaming = 'batch' not in scheme
+        if streaming:
             if merge_equivalent_boundary_nodes:
                 raise NotImplementedError("Yet to implement merging equivalent boundary nodes for the stream decoding schemes.")
             if window_height is not None:
                 raise ValueError(f"Cannot specify `window_height` for the {scheme} decoding scheme.")
-            if scheme == 'forward':
-                if commit_height is None: commit_height = d
-                if buffer_height is None: buffer_height = d
-                scheme_class = Forward
-            else:  # scheme == 'frugal'
-                if commit_height is None: commit_height = 1
-                if buffer_height is None: buffer_height = 2*(d//2)
-                scheme_class = Frugal
-            h = commit_height + buffer_height
-
             if noise == 'code capacity':
                 raise TypeError(f"Code capacity incompatible with the {scheme} decoding scheme.")
-            elif noise == 'phenomenological':
-                self._N_EDGES, self._EDGES = self._phenomenological_edges(h, True)
-                _, commit_edges = self._phenomenological_edges(commit_height, True)
-                _,  fresh_edges = self._phenomenological_edges(commit_height, True, t_start=buffer_height)
-                self._NOISE = Phenomenological(fresh_edges, all_edges=self._EDGES)
-            elif use_stim:
-                if scheme == 'frugal':
-                    if commit_height != 1:
-                        raise ValueError('The Stim Frugal backend requires commit_height=1.')
-                    if h < 2:
-                        raise ValueError('The Stim Frugal backend requires a window height of at least 2.')
-                stim_noise = StimCircuitLevel(
-                    d, h, parametrization, commit_height=commit_height,
-                    demolition=demolition, monolingual=monolingual, rotated=self._ROTATED,
-                )
-                self._EDGES = stim_noise.window_edges
-                self._N_EDGES = len(self._EDGES)
-                self._NOISE = stim_noise
+            commit_height, buffer_height = streaming_heights(
+                d, scheme, commit_height, buffer_height,
+            )
+            h = commit_height + buffer_height
+        else:
+            for height in (commit_height, buffer_height):
+                if height is not None:
+                    raise ValueError(f"Cannot specify `{height=}` for `{scheme}` scheme.")
+            h = d if window_height is None else window_height
+
+        if noise == 'code capacity':
+            if window_height is not None:
+                raise ValueError("Cannot specify `window_height` for code capacity noise model.")
+            h = 1
+            self._N_EDGES, self._EDGES = self._code_capacity_edges(merge_equivalent_boundary_nodes)
+            self._NOISE = CodeCapacity(self.EDGES)
+        elif use_stim:
+            if scheme == 'frugal':
+                if commit_height != 1:
+                    raise ValueError('The Stim Frugal backend requires commit_height=1.')
+                if h < 2:
+                    raise ValueError('The Stim Frugal backend requires a window height of at least 2.')
+            stim_noise = StimCircuitLevel(
+                d, h, parametrization,
+                commit_height=commit_height,
+                merge_equivalent_boundary_nodes=merge_equivalent_boundary_nodes,
+                demolition=demolition, monolingual=monolingual, rotated=self._ROTATED,
+            )
+            self._EDGES = stim_noise.window_edges
+            self._N_EDGES = len(self._EDGES)
+            self._NOISE = stim_noise
+            if streaming:
                 commit_edges = stim_noise.commit_edges
+        else:
+            boundary_options = {} if streaming else {
+                'merge_equivalent_boundary_nodes': merge_equivalent_boundary_nodes,
+            }
+            if noise == 'phenomenological':
+                self._N_EDGES, self._EDGES = self._phenomenological_edges(
+                    h, streaming, **boundary_options,
+                )
+                if streaming:
+                    _, commit_edges = self._phenomenological_edges(commit_height, True)
+                    _, fresh_edges = self._phenomenological_edges(commit_height, True, t_start=buffer_height)
+                    self._NOISE = Phenomenological(fresh_edges, all_edges=self._EDGES)
+                else:
+                    self._NOISE = Phenomenological(self.EDGES)
             else:  # noise == 'circuit-level'
-                self._N_EDGES, self._EDGES, all_edge_dict, all_merges = self._circuit_level_edges(
+                self._N_EDGES, self._EDGES, edge_dict, merges = self._circuit_level_edges(
                     h=h,
-                    future_boundary=True,
+                    future_boundary=streaming,
                     _merge_redundant_edges=_merge_redundant_edges,
+                    **boundary_options,
                 )
-                _, commit_edges, *_ = self._circuit_level_edges(
-                    h=commit_height,
-                    future_boundary=True,
-                    _merge_redundant_edges=_merge_redundant_edges,
-                )
-                *_, fresh_edge_dict, fresh_merges = self._circuit_level_edges(
-                    h=commit_height,
-                    future_boundary=True,
-                    _merge_redundant_edges=_merge_redundant_edges,
-                    t_start=buffer_height,
-                )
+                all_edge_dict = all_merges = None
+                if streaming:
+                    _, commit_edges, *_ = self._circuit_level_edges(
+                        h=commit_height,
+                        future_boundary=True,
+                        _merge_redundant_edges=_merge_redundant_edges,
+                    )
+                    all_edge_dict, all_merges = edge_dict, merges
+                    *_, edge_dict, merges = self._circuit_level_edges(
+                        h=commit_height,
+                        future_boundary=True,
+                        _merge_redundant_edges=_merge_redundant_edges,
+                        t_start=buffer_height,
+                    )
                 self._NOISE = CircuitLevel(
-                    fresh_edge_dict=fresh_edge_dict,
+                    fresh_edge_dict=edge_dict,
                     parametrization=parametrization,
                     demolition=demolition,
                     monolingual=monolingual,
-                    fresh_merges=fresh_merges,
+                    fresh_merges=merges,
                     all_edge_dict=all_edge_dict,
                     all_merges=all_merges,
                 )
-            
-            self._SCHEME = scheme_class(
-                    self,
-                    commit_height,
-                    buffer_height,
-                    commit_edges,
-                )
-        # INNER INIT END
+
+        if streaming:
+            scheme_class = Forward if scheme == 'forward' else Frugal
+            self._SCHEME = scheme_class(self, commit_height, buffer_height, commit_edges)
+        else:
+            self._SCHEME = Batch(self, h) if scheme == 'batch' else Global(self, h)
 
         self._EDGES: tuple[Edge, ...]
         self._N_EDGES: int
@@ -454,7 +431,8 @@ class Code(abc.ABC):
     
     def raise_edge(self, e: Edge, delta_t: int = 1) -> Edge:
         """Move ``e`` up by ``delta_t``."""
-        return tuple(self.raise_node(v, delta_t) for v in e) # type: ignore
+        u, v = e
+        return self.raise_node(u, delta_t), self.raise_node(v, delta_t)
 
     def make_error(self, noise_level: float, exclude_future_boundary: bool = False):
         """Sample edges from freshly discovered region.

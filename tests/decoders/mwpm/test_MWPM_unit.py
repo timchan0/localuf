@@ -10,7 +10,7 @@ from localuf.type_aliases import Node
 @pytest.mark.parametrize("noise_level", (None, 1e-1, 1e-2))
 def test_get_matching(sfCL: Surface, noise_level: None | float):
     decoder = MWPM(sfCL)
-    matching = decoder._get_matching(noise_level=noise_level)
+    matching = decoder.get_matching(noise_level=noise_level)
     assert matching.num_edges == sfCL.N_EDGES
     assert matching.num_detectors == sfCL.D * (sfCL.D-1) * sfCL.SCHEME.WINDOW_HEIGHT
     assert matching.num_fault_ids == 1

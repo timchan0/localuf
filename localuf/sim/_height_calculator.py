@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from localuf._schemes import streaming_heights
 from localuf.type_aliases import DecodingScheme
 
 
@@ -11,7 +12,7 @@ def get_heights(
         scheme: DecodingScheme,
         get_commit_height: Callable[[int], int] | None,
         get_buffer_height: Callable[[int], int] | None,
-):
+) -> tuple[int | None, int | None, int | None]:
     """Get height inputs for ``Code.__init__`` based on decoding scheme and multipliers.
     
     
@@ -22,25 +23,12 @@ def get_heights(
     :param get_buffer_height: a function with input ``d`` that outputs buffer height.
     """
     window_height = d*global_batch_slenderness if scheme == 'global batch' else None
-
-    if get_commit_height is None:
-        if scheme == 'forward':
-            commit_height = d
-        elif scheme == 'frugal':
-            commit_height = 1
-        else:  # 'batch' in scheme
-            commit_height = None
-    else:
+    commit_height = buffer_height = None
+    if scheme in ('forward', 'frugal'):
+        commit_height, buffer_height = streaming_heights(d, scheme)
+    if get_commit_height is not None:
         commit_height = get_commit_height(d)
-
-    if get_buffer_height is None:
-        if scheme == 'forward':
-            buffer_height = d
-        elif scheme == 'frugal':
-            buffer_height = 2*(d//2)
-        else:  # 'batch' in scheme
-            buffer_height = None
-    else:
+    if get_buffer_height is not None:
         buffer_height = get_buffer_height(d)
 
     return window_height, commit_height, buffer_height

@@ -84,16 +84,11 @@ class DecodeDrawer:
             def f(timestep: int):
                 plt.figure(figsize=(fig_width, fig_height))
                 history[timestep-1].draw_growth(**kwargs_for_networkx_draw)
-        elif style == 'horizontal':
-            plt.figure(figsize=(fig_width*n_plots, fig_height))
-            for k, older_self in enumerate(history, start=1):
-                plt.subplot(1, n_plots, k)
-                older_self.draw_growth(**kwargs_for_networkx_draw)
-            plt.tight_layout()
         else:
-            plt.figure(figsize=(fig_width, fig_height*n_plots))
+            rows, columns = (1, n_plots) if style == 'horizontal' else (n_plots, 1)
+            plt.figure(figsize=(fig_width * columns, fig_height * rows))
             for k, older_self in enumerate(history, start=1):
-                plt.subplot(n_plots, 1, k)
+                plt.subplot(rows, columns, k)
                 older_self.draw_growth(**kwargs_for_networkx_draw)
             plt.tight_layout()
 

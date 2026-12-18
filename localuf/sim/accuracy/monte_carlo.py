@@ -8,7 +8,7 @@ Available functions:
 * subset_sample
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import itertools
 from typing import Sequence, Type
 
@@ -23,7 +23,7 @@ from localuf.decoders import MWPM
 
 
 def monte_carlo(
-        sample_counts: dict[int, list[tuple[float, int]]],
+        sample_counts: Mapping[int, Sequence[tuple[float, int]]],
         code_class: Callable[..., Code],
         decoder_class: Type[Decoder],
         noise: NoiseModel,
@@ -40,10 +40,10 @@ def monte_carlo(
 ):
     """Make threshold data for any decoder.
     
-    :param sample_counts: A dictionary mapping code distances to lists of (noise level, sample count) pairs.
+    :param sample_counts: A mapping from code distances to sequences of (noise level, sample count) pairs.
         If ``scheme`` is 'global batch',
         each sample count must be the same for all noise levels of a given distance.
-        For a more detailed definition of 'sample', see ``_base_classes.Scheme.run``.
+        For a more detailed definition of 'sample', see ``_schemes.Scheme.run``.
     :param code_class: A code class or factory that accepts the distance, noise model,
         and code options and returns a ``Code`` instance. Use
         ``functools.partial(localuf.Surface, rotated=True)`` for the rotated surface code.
@@ -74,15 +74,17 @@ def monte_carlo(
     :param circuit_level_backend: circuit-level backend passed to ``code_class`` when specified.
     :param kwargs_for_decoder_class: are for ``decoder_class``.
     
-    :return df: A DataFrame where each column is a (distance, probability);
-        rows 'm', 'n' indicate number of logical errors and samples, respectively.
+    :return df: A DataFrame with one column per (distance, probability). Rows 'm'
+        and 'n' report logical failures and the normalisation returned by the scheme.
+        For code capacity, 'n' is the number of shots. For phenomenological or
+        circuit-level noise, it is the number of noisy layers divided by distance.
     """
     dc: dict[tuple[int, float], tuple[int, int | float]] = {}
     backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
-    for d, list_ in sample_counts.items():
+    for d, counts in sample_counts.items():
         window_height, commit_height, buffer_height = get_heights(
             d,
-            list_[0][1],
+            counts[0][1],
             scheme,
             get_commit_height,
             get_buffer_height,
@@ -101,7 +103,7 @@ def monte_carlo(
             **backend_options,
         )
         decoder = decoder_class(code, **kwargs_for_decoder_class)
-        for noise_level, n in list_:
+        for noise_level, n in counts:
             dc[d, noise_level] = code.SCHEME.run(decoder, noise_level, n)
     df = DataFrame(dc, index=('m', 'n'))
     df.columns.set_names(['d', 'p'], inplace=True)
@@ -111,13 +113,13 @@ def monte_carlo(
 def monte_carlo_results_to_sample_counts(results: DataFrame):
     """Convert ``monte_carlo`` output to its first input.
     
-    Assumes row 'n' of ``results`` is the input of ``_base_classes.Scheme.run``.
+    Use this when row 'n' contains the requested sample counts. For streaming
+    schemes, retain the original sample counts to repeat the simulation because
+    the returned slenderness includes extra noisy layers.
     """
     sample_counts: dict[int, list[tuple[float, int]]] = {}
     for (d, noise_level), (_, n) in results.items(): # type: ignore
-        if d not in sample_counts:
-            sample_counts[d] = []
-        sample_counts[d].append((noise_level, int(n)))
+        sample_counts.setdefault(d, []).append((noise_level, int(n)))
     return sample_counts
 
 
@@ -125,26 +127,24 @@ def monte_carlo_pymatching(
         ds: Sequence[int],
         noise_levels: FloatSequence,
         ns: int | IntSequence,
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         noise: NoiseModel,
         **kwargs_for_code_class,
 ):
     """Make threshold data for PyMatching decoder.
     
     
-    :param ds: same as for ``monte_carlo``.
-    :param noise_levels: same as for ``monte_carlo``.
-    :param ns: same as for ``monte_carlo``.
+    :param ds: code distances.
+    :param noise_levels: noise levels to simulate at each distance.
+    :param ns: sample count for every noise level, or one count per noise level.
     :param code_class: same as for ``monte_carlo``.
     :param noise: same as for ``monte_carlo``.
     :param kwargs_for_code_class: for ``code_class``.
     
-    :return df: Output same as for ``monte_carlo``.
+    :return df: A DataFrame with one column per (distance, probability).
+        Rows 'm' and 'n' report logical failures and shots.
     """
-    if isinstance(ns, int):
-        ns = [ns] * len(noise_levels)
-    elif len(ns) != len(noise_levels):
-        raise ValueError('Sequence `ns` must have same length as `ps`')
+    ns = _sample_counts_by_noise_level(ns, noise_levels)
     mi = MultiIndex.from_product([list(ds), list(noise_levels)], names=['d', 'p'])
     df = DataFrame(columns=mi)
     for d in ds:
@@ -170,7 +170,7 @@ def monte_carlo_special(
         ds: Sequence[int],
         noise_levels: FloatSequence,
         ns: int | IntSequence,
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         decoder_class: Type[Decoder],
         parametrization: Parametrization = 'balanced',
         demolition: bool = False,
@@ -180,18 +180,20 @@ def monte_carlo_special(
         circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_decoder_class,
 ):
-    """Make threshold data where
-    code noise model is circuit-level;
-    decoder noise model, phenomenological.
+    """Simulate circuit-level noise with a decoder built for phenomenological noise.
+
+    :param ds: code distances.
+    :param noise_levels: noise levels to simulate at each distance.
+    :param ns: sample count for every noise level, or one count per noise level.
+    :param code_class: a code class or factory that accepts both noise models
+        and produces codes with compatible decoding graph coordinates.
+    :param decoder_class: decoder class.
     
     :param circuit_level_backend: circuit-level backend passed to ``code_class`` when specified.
 
-    Input & output same as for ``monte_carlo``.
+    :return df: Same format as ``monte_carlo``.
     """
-    if isinstance(ns, int):
-        ns = [ns] * len(noise_levels)
-    elif len(ns) != len(noise_levels):
-        raise ValueError('Sequence ns must have same length as noise_levels')
+    ns = _sample_counts_by_noise_level(ns, noise_levels)
     mi = MultiIndex.from_product([list(ds), list(noise_levels)], names=['d', 'p'])
     df = DataFrame(columns=mi)
     backend_options = {} if circuit_level_backend is None else {'circuit_level_backend': circuit_level_backend}
@@ -218,7 +220,7 @@ def subset_sample(
         ds: Sequence[int],
         noise_level: float,
         n: int,
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         decoder_class: Type[Decoder],
         noise: NoiseModel,
         parametrization: Parametrization = 'balanced',
@@ -249,3 +251,11 @@ def subset_sample(
         ls.append(decoder.subset_sample(noise_level, n, tol=tol))
     df = pd.concat(ls, keys=ds, names=['d'])
     return df
+
+
+def _sample_counts_by_noise_level(ns: int | IntSequence, noise_levels: FloatSequence) -> IntSequence:
+    if isinstance(ns, int):
+        return [ns] * len(noise_levels)
+    if len(ns) != len(noise_levels):
+        raise ValueError('Sequence ns must have same length as noise_levels')
+    return ns

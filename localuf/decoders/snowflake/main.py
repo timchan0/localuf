@@ -19,7 +19,6 @@ from localuf.decoders.snowflake.constants import RESET, Stage
 from localuf.noise import CodeCapacity
 from localuf.type_aliases import Edge, Node, Coord, MetricName
 from localuf.constants import Growth
-from localuf.decoders.policies import DecodeDrawer
 from localuf._base_classes import Code
 from localuf._schemes import Frugal
 from localuf.decoders._base_uf import direction, BaseUF
@@ -88,11 +87,11 @@ class Snowflake(BaseUF):
             ('NWD', 'N', 'NU', 'WD', 'W', 'D', 'U', 'E', 'EU', 'SD', 'S', 'SEU') in some order.
             For the rotated surface code the default is
             ('NNU', 'NW', 'NWU', 'NE', 'NEU', 'W', 'D', 'U', 'E', 'SWD', 'SW', 'SED', 'SE', 'SSD').
-            Technically you can exclude the ones which are not part of the decoding the graph
+            You can exclude directions absent from the decoding graph,
             e.g. the diagonal directions (comprising >=2 characters) for phenomenological noise,
             but if you accidentally exclude a relevant direction
             then no node will ever check that direction for growing, flooding, nor syncing.
-            So it is safest to include all twelve directions even if some are not used.
+            Include every direction for the chosen layout if you are unsure.
             If ``_neighbor_order`` is not specified, the orders listed above are used.
         :param _include_timelike_lowest_edges: whether to include
             the purely timelike (i.e. 'up') edges in ``self._LOWEST_EDGES``.
@@ -171,7 +170,6 @@ class Snowflake(BaseUF):
         if v[time_axis] < window_height}
         for node in self._NODES.values():
             node._init_adjacency()
-        self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
         self._stage = Stage.DROP
         """The current stage of the decoder.
         Only used for ``draw_growth`` when ``show_global = True``.
@@ -480,11 +478,13 @@ class Snowflake(BaseUF):
     @staticmethod
     def _merge_step(nodes: Collection['_Node'], whole: bool) -> bool:
         """Run a synchronous merging pass and report whether any node was busy."""
+        busy = False
         for node in nodes:
             node.MERGER.merging(whole)
+            busy |= node.busy
         for node in nodes:
             node.update_after_merging()
-        return any(node.busy for node in nodes)
+        return busy
 
     # DRAWERS
 
@@ -778,10 +778,6 @@ class Snowflake(BaseUF):
                         dig_edges.append(e)
         return dig, dig_diedges, dig_edges
     
-    @override
-    def draw_decode(self, **kwargs_for_networkx_draw):
-        self._DECODE_DRAWER.draw(self.history, **kwargs_for_networkx_draw)
-
     @property
     def _FIG_WIDTH(self):
         return max(1, self.CODE.D * self._FIG_FACTOR)

@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Iterable, Literal, Type
+from typing import Iterable, Literal
 
 from pandas import DataFrame
 
@@ -14,7 +14,7 @@ def frugal(
         ds: Iterable[int],
         noise_levels: Iterable[float],
         n: int,
-        code_class: Type[Code],
+        code_class: Callable[..., Code],
         noise: StreamingNoiseModel,
         time_only: Literal['all', 'merging', 'unrooting'] = 'merging',
         get_commit_height: Callable[[int], int] | None = None,
@@ -23,13 +23,13 @@ def frugal(
         circuit_level_backend: CircuitLevelBackend | None = None,
         **kwargs_for_Snowflake,
 ):
-    """Make latency data Snowflake.
+    """Sample Snowflake latency.
     
     
     :param ds: an iterable of surface code distances.
     :param noise_levels: an iterable of noise levels.
     :param n: sample count.
-    :param code_class: the class of the code.
+    :param code_class: a code class or factory returning a code.
     :param noise: the noise model.
     :param time_only: whether runtime includes a timestep
         for each drop, each grow, and each merging step ('all');

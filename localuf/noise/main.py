@@ -3,6 +3,7 @@
 import abc
 from collections import defaultdict
 from functools import cache
+from math import prod
 import random
 from typing import Literal, Iterable
 
@@ -12,7 +13,6 @@ from scipy.stats import binom
 
 from localuf.noise.forcers import ForceByEdge, ForceByPair, ForceByPairBalanced
 from localuf.type_aliases import Edge, EdgeType, Parametrization, FourFloats, MultiplicityVector, FourInts
-from localuf.noise._multiset_handler import MultisetHandler
 
 
 class Noise(abc.ABC):
@@ -167,6 +167,13 @@ class Phenomenological(_Uniform):
 
     def __str__(self) -> str:
         return 'phenomenological'
+
+
+def _single_fault_probability(multiplicities: FourInts | MultiplicityVector, pi: FourFloats) -> float:
+    """Return the probability of exactly one fault in a legacy edge's multiset."""
+    no_fault = prod((1-p)**m for p, m in zip(pi, multiplicities))
+    fault_odds = sum(m*p/(1-p) for p, m in zip(pi, multiplicities))
+    return no_fault * fault_odds
 
 
 class CircuitLevel(Noise):
@@ -363,4 +370,4 @@ class CircuitLevel(Noise):
         :return flip_probabilities: map from multiplicity to a flip probability.
         """
         pi = self._pi(noise_level)
-        return {m: MultisetHandler.pr(m, pi) for m in self._FRESH_EDGES.keys()}
+        return {m: _single_fault_probability(m, pi) for m in self._FRESH_EDGES}
