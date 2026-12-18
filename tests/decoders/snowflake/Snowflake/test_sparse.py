@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from localuf import Surface
+from localuf import Repetition, Surface
 from localuf.constants import Growth
 from localuf.decoders import Snowflake
 from localuf.decoders.snowflake.main import _FullUnrooter
@@ -22,11 +22,12 @@ def _state(decoder):
 
 
 @pytest.mark.parametrize('rotated', [False, True])
+@pytest.mark.parametrize('schedule', ['1:1', '2:1'])
 @pytest.mark.parametrize('method', ['sheets', 'sparse'])
-def test_optimised_method_matches_full_window(lightstim, monkeypatch, rotated, method):
+def test_optimised_method_matches_full_window(lightstim, monkeypatch, rotated, schedule, method):
     code_options = dict(noise='circuit-level', scheme='frugal', rotated=rotated)
-    reference = Snowflake(Surface(3, **code_options), method='full')
-    candidate = Snowflake(Surface(3, **code_options), method=method)
+    reference = Snowflake(Surface(3, **code_options), schedule=schedule, method='full')
+    candidate = Snowflake(Surface(3, **code_options), schedule=schedule, method=method)
     code = reference.CODE
     h = code.SCHEME.WINDOW_HEIGHT
 
@@ -42,7 +43,7 @@ def test_optimised_method_matches_full_window(lightstim, monkeypatch, rotated, m
                     scheme = code.SCHEME
                     injected.setattr(code.NOISE, 'make_error', lambda _: fault.copy())
                     steps = scheme.advance(0, decoder, exclude_future_boundary=close and i == len(faults)-1)
-                    results.append((steps, scheme.get_logical_error(), _state(decoder)))
+                    results.append((steps, scheme.get_logical_error(), _state(decoder), decoder._stage))
                 assert results[0] == results[1]
         assert candidate._use_fast_window
 
@@ -143,15 +144,74 @@ def test_optimised_diagnostics_use_full_window(lightstim, method):
 
 
 @pytest.mark.parametrize('method', ['sheets', 'sparse'])
-def test_optimised_method_validates_decoder_configuration(lightstim, method):
-    code = Surface(3, 'circuit-level', scheme='frugal')
-    assert Snowflake(code, schedule='1:1').method == 'full'
-    with pytest.raises(ValueError, match='default decoder rules'):
-        Snowflake(code, schedule='1:1', method=method)
+@pytest.mark.parametrize('unrooting', [dict(eager_unroot=True), dict(unrooter='simple')])
+def test_optimised_method_requires_lazy_full_unrooting(method, unrooting):
+    code = Repetition(3, 'phenomenological', scheme='frugal')
+    with pytest.raises(ValueError, match='requires lazy, full unrooting'):
+        Snowflake(code, method=method, **unrooting)
+    assert Snowflake(code, **unrooting).method == 'full'
+
+
+def test_sparse_requires_at_least_two_sheets():
+    code = Repetition(3, 'phenomenological', scheme='frugal', buffer_height=0)
+    with pytest.raises(ValueError, match='window height of at least 2'):
+        Snowflake(code, method='sparse', _include_timelike_lowest_edges=False)
+    assert Snowflake(code, _include_timelike_lowest_edges=False).method == 'full'
+    assert Snowflake(code, method='sheets', _include_timelike_lowest_edges=False).method == 'sheets'
+
+
+@pytest.mark.parametrize('method', ['sheets', 'sparse'])
+def test_optimised_method_rejects_nodes_below_floor(method):
+    code = Surface(3, 'circuit-level', scheme='frugal', _merge_redundant_edges=False)
+    with pytest.raises(ValueError, match='no nodes below the floor'):
+        Snowflake(code, method=method)
+    assert Snowflake(code).method == 'full'
+
+
+@pytest.mark.parametrize(
+    'code_class, noise, code_options, neighbor_order',
+    [
+        (Repetition, 'phenomenological', {}, ('U', 'D', 'E', 'W')),
+        (Repetition, 'phenomenological', dict(commit_height=3, buffer_height=2), ('U', 'D', 'E', 'W')),
+        (Surface, 'phenomenological', {}, ('S', 'E', 'U', 'D', 'W', 'N')),
+        (
+            Surface, 'circuit-level', dict(circuit_level_backend='legacy'),
+            ('SEU', 'S', 'SD', 'EU', 'E', 'U', 'D', 'W', 'WD', 'NU', 'N', 'NWD'),
+        ),
+    ],
+)
+@pytest.mark.parametrize('schedule', ['1:1', '2:1'])
+def test_methods_match_with_other_graphs_and_decoder_rules(
+        monkeypatch, code_class, noise, code_options, neighbor_order, schedule,
+):
+    decoders = [
+        Snowflake(
+            code_class(5, noise, scheme='frugal', **code_options),
+            schedule=schedule, merger='slow', _neighbor_order=neighbor_order, method=method,
+        )
+        for method in ('full', 'sheets', None)
+    ]
+    assert decoders[2].method == 'sparse'
+    code = decoders[0].CODE
+    with monkeypatch.context() as sampling:
+        sampling.setattr(random, 'random', random.Random(372).random)
+        faults = [code.make_error(0.025) for _ in range(50)]
+    for fault in faults + [set()] * (2 * code.SCHEME.WINDOW_HEIGHT):
+        results = []
+        for decoder in decoders:
+            with monkeypatch.context() as injected:
+                injected.setattr(decoder.CODE.NOISE, 'make_error', lambda _: fault.copy())
+                scheme = decoder.CODE.SCHEME
+                steps = scheme.advance(0, decoder)
+            results.append((steps, scheme.get_logical_error(), _state(decoder), decoder._stage))
+        assert results[0] == results[1] == results[2]
+    assert all(decoder._use_fast_window for decoder in decoders[1:])
 
 
 @pytest.mark.parametrize('rotated', [False, True])
-def test_sparse_is_default_for_stim_surface_code(lightstim, rotated):
-    decoder = Snowflake(Surface(3, 'circuit-level', scheme='frugal', rotated=rotated))
+@pytest.mark.parametrize('schedule', ['1:1', '2:1'])
+def test_sparse_is_default_for_stim_surface_code(lightstim, rotated, schedule):
+    code = Surface(3, 'circuit-level', scheme='frugal', rotated=rotated)
+    decoder = Snowflake(code, schedule=schedule)
     assert decoder.method == 'sparse'
     assert decoder._use_fast_window

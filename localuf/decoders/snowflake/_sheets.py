@@ -24,31 +24,35 @@ class _SheetWindow:
         self._sheets = tuple(tuple(sheet) for sheet in sheets)
 
     def decode(self, syndrome: set[Node]) -> int:
-        self._decoder._drop(syndrome)
+        decoder = self._decoder
+        decoder._drop(syndrome)
         active = sum(1 << i for i, sheet in enumerate(self._sheets) if any(node.active for node in sheet))
         if not active and not syndrome:
             return 0
 
+        # Incoming defects are not active until the first merging pass.
+        syndrome_depth = max((self._depth[decoder.NODES[v]] for v in syndrome), default=0)
         runtime = 0
         unrooted = 0
-        for whole in (True, False):
+        for whole, grow_node in decoder._SCHEDULE.growth_rounds:
             depth = (active if whole else active | unrooted).bit_length()
             if not whole and depth == 0:
                 break
             for sheet in self._sheets[:depth]:
                 for node in sheet:
-                    (node.grow_whole if whole else node.grow_half)()
+                    grow_node(node)
             if not whole:
                 # Half growth clears unrooted flags even on inactive nodes.
                 unrooted = 0
-            steps, active, unrooted = self._merge(whole, active, unrooted)
+            steps, active, unrooted = self._merge(whole, active, unrooted, syndrome_depth)
+            syndrome_depth = 0
             runtime += steps
         return runtime
 
-    def _merge(self, whole: bool, active: int, unrooted: int) -> tuple[int, int, int]:
+    def _merge(self, whole: bool, active: int, unrooted: int, syndrome_depth: int = 0) -> tuple[int, int, int]:
         sheets = self._sheets
         height = len(sheets)
-        limit = min(max(active.bit_length(), 1) + 1, height)
+        limit = min(max(active.bit_length(), syndrome_depth, 1) + 1, height)
         refreshed = 0
         steps = 0
         while True:

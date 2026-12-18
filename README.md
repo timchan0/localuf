@@ -60,8 +60,9 @@ failures, slenderness = code.SCHEME.run(decoder, noise_level=0.001, n=10)
 
 Snowflake supports `method='full'`, `method='sheets'` (sheet early stopping), and
 `method='sparse'` (sparse tracking). Pass `method` to `Snowflake` or to
-`monte_carlo` as a decoder keyword. With the default decoder rules and Stim
-circuit-level noise on either surface-code layout, the default is `'sparse'`.
+`monte_carlo` as a decoder keyword. Both optimised methods support the 1:1 and
+2:1 schedules and require lazy, full unrooting. Snowflake defaults to `'sparse'`
+with those unrooting rules, at least two sheets, and no nodes below the floor.
 Other configurations and diagnostic runs use the full window by default.
 
 The rotated layout uses the Stim backend and Snowflake's full unrooter.

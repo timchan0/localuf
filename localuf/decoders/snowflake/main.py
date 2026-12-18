@@ -1,5 +1,5 @@
 import abc
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from collections import defaultdict, Counter
 from functools import cache
 from typing import Literal
@@ -16,7 +16,6 @@ from localuf.decoders.snowflake._sheets import _SheetWindow
 from localuf.decoders.snowflake._sparse import _SparseWindow
 from localuf.decoders.snowflake.constants import RESET, Stage
 from localuf.noise import CodeCapacity
-from localuf.noise._stim import StimCircuitLevel
 from localuf.type_aliases import Edge, Node, Coord, MetricName
 from localuf.constants import Growth
 from localuf.decoders.policies import DecodeDrawer
@@ -104,10 +103,11 @@ class Snowflake(BaseUF):
             the purely timelike (i.e. 'up') edges in ``self._LOWEST_EDGES``.
         :param method: ``'full'`` sweeps the whole window, ``'sheets'`` uses
             top-down sweeps with early stopping, and ``'sparse'`` tracks touched
-            nodes and edges. The latter two support both Stim surface-code
-            layouts with the default decoder rules. The default selects
-            ``'sparse'`` for these configurations and ``'full'`` otherwise.
-            Diagnostic runs use the full window until the next reset.
+            nodes and edges. The latter two require lazy, full unrooting and
+            support both growth schedules. The default selects ``'sparse'``
+            with lazy, full unrooting, at least two sheets, and no nodes below
+            the floor. Other configurations and diagnostic runs use the full
+            window. After diagnostics, reset to resume sparse or sheet decoding.
 
         In a rotated distance-9 Stim benchmark, the full, sheets, and sparse
         methods respectively took 3.52 s, 1.17 s, and 0.084 s at ``p=1e-4``,
@@ -120,27 +120,32 @@ class Snowflake(BaseUF):
             raise ValueError('Snowflake incompatible with code capacity noise model.')
         if not isinstance(code.SCHEME, Frugal):
             raise ValueError('Snowflake only compatible with frugal scheme i.e. `code.SCHEME` must be `Frugal`.')
-        supports_optimised_window = (
-            isinstance(code, Surface) and isinstance(code.NOISE, StimCircuitLevel)
-            and schedule == '2:1' and merger == 'fast' and not eager_unroot
-            and unrooter == 'full' and _neighbor_order is None
-        )
-        if method is None:
-            method = 'sparse' if supports_optimised_window else 'full'
-        elif method not in ('full', 'sheets', 'sparse'):
+        if method not in (None, 'full', 'sheets', 'sparse'):
             raise ValueError("Snowflake method must be 'full', 'sheets', or 'sparse'.")
-        elif method != 'full' and not supports_optimised_window:
-            raise ValueError(f"Snowflake method {method!r} requires a Stim surface-code window and the default decoder rules.")
-        self._method = method
+        window_height = code.SCHEME.WINDOW_HEIGHT
+        time_axis = code.TIME_AXIS
+        selected_method = 'sparse' if method is None else method
+        if selected_method != 'full':
+            requirement = None
+            if selected_method == 'sparse' and window_height < 2:
+                requirement = 'a window height of at least 2'
+            elif eager_unroot or unrooter != 'full':
+                requirement = 'lazy, full unrooting'
+            elif any(v[time_axis] < 0 for v in code.NODES):
+                requirement = 'a decoding graph with no nodes below the floor'
+            if requirement is not None:
+                if method is not None:
+                    raise ValueError(f"Snowflake method {method!r} requires {requirement}.")
+                selected_method = 'full'
+        self._method = selected_method
         self._rotated = isinstance(code, Surface) and code.ROTATED
         if self._rotated and unrooter == 'simple':
             raise ValueError('Rotated Snowflake requires the full unrooter.')
         super().__init__(code)
         self._SCHEDULE: _Schedule = (_TwoOne if schedule == '2:1' else _OneOne)(self)
-        window_height = self.CODE.SCHEME.WINDOW_HEIGHT
         self._EDGES = {
             e: _Edge(self, e) for e in self.CODE.EDGES
-            if all(v[self.CODE.TIME_AXIS] < window_height for v in e)
+            if all(v[time_axis] < window_height for v in e)
         }
         if _neighbor_order is None:
             if isinstance(code, Repetition):
@@ -157,7 +162,7 @@ class Snowflake(BaseUF):
             eager_unroot=eager_unroot,
             unrooter=unrooter,
         ) for v in self.CODE.NODES
-        if v[self.CODE.TIME_AXIS] < window_height}
+        if v[time_axis] < window_height}
         self._DECODE_DRAWER = DecodeDrawer(self._FIG_WIDTH, fig_height=self._FIG_HEIGHT)
         self._stage = Stage.DROP
         """The current stage of the decoder.
@@ -195,9 +200,9 @@ class Snowflake(BaseUF):
         self.active_depths: Counter[int] = Counter()
         """Counts by active depth, sampled at the start of each merging pass."""
         self._fast_window: _SparseWindow | _SheetWindow | None = None
-        if method == 'sparse':
+        if selected_method == 'sparse':
             self._fast_window = _SparseWindow(self)
-        elif method == 'sheets':
+        elif selected_method == 'sheets':
             self._fast_window = _SheetWindow(self)
         self._use_fast_window = self._fast_window is not None
     
@@ -350,7 +355,7 @@ class Snowflake(BaseUF):
             and isinstance(metrics, (tuple, list)) and not metrics
         ):
             runtime = self._fast_window.decode(syndrome)
-            self._stage = Stage.MERGING_HALF
+            self._stage = self._SCHEDULE.final_stage
             return runtime
         self._stage = Stage.DROP
         if log_floor_history:
@@ -1264,14 +1269,14 @@ class _Node(NodeEdgeMixin):
         # `next_pointer` as always overwritten in `drop` before next used in `update_after_drop`
         # `next_whole` as always overwritten in `drop` before next used in `update_after_drop`
 
-    def grow(self):
-        """Call ``grow`` if active, then find broken pointers.
+    def grow(self) -> set[Edge] | None:
+        """Grow if active, then find broken pointers.
         
         Used only in 1:1 schedule.
         """
-        if self.active:
-            self._grow()
+        grown_edges = self._grow() if self.active else None
         self.FRIENDSHIP.find_broken_pointers()
+        return grown_edges
 
     def grow_whole(self) -> set[Edge] | None:
         """Grow if active and whole, then find broken pointers."""
@@ -1490,6 +1495,10 @@ class _FastMerger(_Merger):
 class _Schedule(abc.ABC):
     """Abstract base class for the cluster growth schedule."""
 
+    growth_rounds: tuple[tuple[bool, Callable[[_Node], set[Edge] | None]], ...]
+    """Pairs of the merging ``whole`` flag and the node growth operation."""
+    final_stage: Stage
+
     def __init__(self, snowflake: Snowflake) -> None:
         self._SNOWFLAKE = snowflake
 
@@ -1518,6 +1527,9 @@ class _OneOne(_Schedule):
     Extends ``_Schedule``.
     """
 
+    growth_rounds = ((True, _Node.grow),)
+    final_stage = Stage.MERGING_WHOLE
+
     def finish_decode(self, log_history, time_only):
         self._SNOWFLAKE._stage += Stage.INCREMENT
         self.grow()
@@ -1542,9 +1554,12 @@ class _TwoOne(_Schedule):
     Extends ``_Schedule``.
     """
 
+    growth_rounds = ((True, _Node.grow_whole), (False, _Node.grow_half))
+    final_stage = Stage.MERGING_HALF
+
     def finish_decode(self, log_history, time_only):
         runtime = 0
-        for whole in (True, False):
+        for whole, _ in self.growth_rounds:
             self._SNOWFLAKE._stage += Stage.INCREMENT
             self.grow(whole)
             if log_history == 'fine': self._SNOWFLAKE.append_history()

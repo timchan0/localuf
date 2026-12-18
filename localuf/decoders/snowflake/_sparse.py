@@ -50,9 +50,9 @@ class _SparseWindow:
         decoder = self._decoder
         nodes = sorted(self._nodes, key=self._node_order.__getitem__)
         runtime = 0
-        for whole in (True, False):
+        for whole, grow_node in decoder._SCHEDULE.growth_rounds:
             for node in nodes:
-                changed_edges = node.grow_whole() if whole else node.grow_half()
+                changed_edges = grow_node(node)
                 if changed_edges:
                     for e in changed_edges:
                         edge = decoder.EDGES[e]
