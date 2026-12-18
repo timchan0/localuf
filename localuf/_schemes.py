@@ -597,7 +597,7 @@ class Frugal(_Streaming):
             or each unrooting step only ('unrooting').
             Note: if commit height is 1 and window height is d,
             then changing from 'merging' to 'all' simply increases each step count by 2d
-            [for a total step count increase of 2d(n-1)]
+            [for a total step count increase of 2dn]
             in the case of Snowflake with the 1:1 schedule.
             In the case of the 2:1 schedule, the increase of each step count is 3d.
             This can be done post-run via ``add_ignored_timesteps``.
